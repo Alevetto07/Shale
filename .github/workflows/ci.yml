@@ -45,6 +45,7 @@ jobs:
           npm run build
 
       - name: Layout audit
+        timeout-minutes: 15
         working-directory: apps/desktop
         run: |
           npx playwright install chromium
@@ -118,6 +119,7 @@ jobs:
           npm run build
 
       - name: Layout audit
+        timeout-minutes: 15
         working-directory: apps/desktop
         run: |
           npx playwright install chromium
