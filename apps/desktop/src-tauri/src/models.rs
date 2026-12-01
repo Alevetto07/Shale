@@ -40,6 +40,17 @@ fn browser(bambu: Option<String>) -> Browser<HttpTransport> {
     )
 }
 
+/// A download that was sent with a Bambu token and then told to sign in means
+/// that token is dead. Drop it so the next attempt shows the sign-in form
+/// instead of retrying the same refusal.
+fn forget_bambu_if_refused(state: &CloudState, had_token: bool, err: &str) {
+    if had_token && err.contains("Bambu Lab account") {
+        if let Ok(mut cloud) = crate::cloud::lock(state) {
+            let _ = cloud.sign_out();
+        }
+    }
+}
+
 fn bambu_token(state: &CloudState) -> Option<String> {
     let Ok(mut cloud) = crate::cloud::lock(state) else {
         return None;
@@ -98,12 +109,17 @@ pub async fn download_model(
 ) -> Result<SavedModel, String> {
     let library = Library::parse(&library).map_err(|err| err.to_string())?;
     let bambu = bambu_token(&state);
-    run(move || {
+    let had_bambu = bambu.is_some();
+    let result = run(move || {
         browser(bambu)
             .download(library, &id, profile_id.as_deref(), file_id.as_deref())
             .map_err(|err| err.to_string())
     })
-    .await
+    .await;
+    if let Err(ref message) = result {
+        forget_bambu_if_refused(&state, had_bambu, message);
+    }
+    result
 }
 
 #[tauri::command]
@@ -114,12 +130,17 @@ pub async fn import_model_url(
     file_id: Option<String>,
 ) -> Result<SavedModel, String> {
     let bambu = bambu_token(&state);
-    run(move || {
+    let had_bambu = bambu.is_some();
+    let result = run(move || {
         browser(bambu)
             .import_url(&url, profile_id.as_deref(), file_id.as_deref())
             .map_err(|err| err.to_string())
     })
-    .await
+    .await;
+    if let Err(ref message) = result {
+        forget_bambu_if_refused(&state, had_bambu, message);
+    }
+    result
 }
 
 #[derive(Serialize)]

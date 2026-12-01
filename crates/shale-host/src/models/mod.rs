@@ -596,13 +596,8 @@ impl<T: Fetch> Browser<T> {
             }
         }
         let response = self.send(call, url, auth, JSON_CAP)?;
-        if response.status == 401 || response.status == 403 {
-            if call.contains("MakerWorld download") {
-                return Err(ModelError::NeedsBambuSignIn);
-            }
-            if call.contains("Thingiverse") {
-                return Err(ModelError::NeedsThingiverseToken);
-            }
+        if let Some(err) = auth_failure(call, response.status, auth) {
+            return Err(err);
         }
         if !(200..300).contains(&response.status) {
             return Err(self.remote(call, &response));
@@ -650,6 +645,9 @@ impl<T: Fetch> Browser<T> {
             let next = resolve_redirect(url, location)?;
             let auth = if same_host(url, &next) { auth } else { None };
             return self.get_bytes(call, &next, auth, hops + 1);
+        }
+        if let Some(err) = auth_failure(call, response.status, auth) {
+            return Err(err);
         }
         if !(200..300).contains(&response.status) {
             return Err(self.remote(call, &response));
@@ -1145,6 +1143,21 @@ fn read_cache(dir: &Path, url: &str, now: i64) -> Option<Vec<u8>> {
     Some(bytes[split + 1..].to_vec())
 }
 
+/// 401 means the token was refused. Thingiverse uses 403 the same way. A
+/// MakerWorld 403 that still had a token is a refusal of that request (proof
+/// of possession, a private model), not a dead sign-in, so it stays a remote
+/// error and the session is left alone.
+fn auth_failure(call: &str, status: u16, auth: Option<&str>) -> Option<ModelError> {
+    if call.contains("Thingiverse") && matches!(status, 401 | 403) {
+        return Some(ModelError::NeedsThingiverseToken);
+    }
+    if call.contains("MakerWorld download") && (status == 401 || (status == 403 && auth.is_none()))
+    {
+        return Some(ModelError::NeedsBambuSignIn);
+    }
+    None
+}
+
 fn write_cache(dir: &Path, url: &str, body: &[u8], now: i64, ttl_secs: i64) -> Result<(), ()> {
     let folder = dir.join("http");
     fs::create_dir_all(&folder).map_err(|_| ())?;
@@ -1474,6 +1487,66 @@ mod tests {
             .seen()
             .iter()
             .all(|request| !request.url.contains("iot-service")));
+    }
+
+    #[test]
+    fn a_refused_makerworld_token_asks_to_sign_in_and_a_forbidden_one_stays_remote() {
+        let design = include_str!("fixtures/makerworld-design.json");
+        let denied = Response::from_parts(401, br#"{"message":"no"}"#.to_vec());
+        let script = Script::new(vec![denied, json_answer(design)]);
+        let client = browser(
+            script,
+            Credentials {
+                bambu_token: Some(TOKEN.into()),
+                thingiverse_token: None,
+            },
+        );
+        let err = client
+            .download(Library::MakerWorld, "1400373", Some("4242"), None)
+            .unwrap_err();
+        assert!(matches!(err, ModelError::NeedsBambuSignIn), "{err}");
+        assert!(!err.to_string().contains(TOKEN), "{err}");
+        let _ = fs::remove_dir_all(&client.cache);
+
+        let forbidden = Response::from_parts(403, br#"{"message":"proof of possession"}"#.to_vec());
+        let script = Script::new(vec![forbidden, json_answer(design)]);
+        let client = browser(
+            script,
+            Credentials {
+                bambu_token: Some(TOKEN.into()),
+                thingiverse_token: None,
+            },
+        );
+        let err = client
+            .download(Library::MakerWorld, "1400373", Some("4242"), None)
+            .unwrap_err();
+        assert!(
+            matches!(err, ModelError::Remote { status: 403, .. }),
+            "{err}"
+        );
+        assert!(!err.to_string().contains(TOKEN), "{err}");
+        let _ = fs::remove_dir_all(&client.cache);
+    }
+
+    #[test]
+    fn a_refused_thingiverse_token_asks_for_a_new_one() {
+        let denied = Response::from_parts(401, b"{}".to_vec());
+        let script = Script::new(vec![denied]);
+        let client = browser(
+            script,
+            Credentials {
+                thingiverse_token: Some(TOKEN.into()),
+                bambu_token: None,
+            },
+        );
+        let err = client.detail(Library::Thingiverse, "763622").unwrap_err();
+        assert!(matches!(err, ModelError::NeedsThingiverseToken), "{err}");
+        assert!(
+            err.to_string().to_lowercase().contains("app token"),
+            "{err}"
+        );
+        assert!(!err.to_string().contains(TOKEN), "{err}");
+        let _ = fs::remove_dir_all(&client.cache);
     }
 
     #[test]

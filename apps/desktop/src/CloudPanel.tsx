@@ -6,11 +6,11 @@ import { Button, Input } from "./ui";
 
 /// The Bambu account, in the Device pane.
 ///
-/// Signing in is three steps and one of them only happens when Bambu asks for
-/// it: the address and the password, then the six-digit code that arrives by
-/// mail. The panel never keeps the password — it goes to the backend once and
-/// is forgotten here — and the tokens live in the Windows Credential Manager,
-/// so this file has nothing to store.
+/// Signing in is the address and the password, then a code when Bambu asks:
+/// the six-digit email code, or the code from an authenticator app. The panel
+/// never keeps the password — it goes to the backend once and is forgotten
+/// here — and the tokens live in the Windows Credential Manager, so this file
+/// has nothing to store.
 ///
 /// The device list is the cloud's own list: these are the machines registered
 /// to the account, whether or not they are on this network. A machine that is
@@ -37,9 +37,11 @@ export function CloudPanel({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [stage, setStage] = useState<"form" | "code">("form");
+  const [codeKind, setCodeKind] = useState<"email" | "authenticator">("email");
   const [tfaKey, setTfaKey] = useState("");
   const [code, setCode] = useState("");
   const [rows, setRows] = useState<api.CloudDeviceRow[] | null>(null);
+  const [listing, setListing] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [sent, setSent] = useState<string | null>(null);
@@ -53,18 +55,46 @@ export function CloudPanel({
         setSession(state);
         if (state.signedIn) void loadDevices();
       })
-      .catch(() => undefined);
+      .catch((err) => {
+        if (!live) return;
+        setSession({ signedIn: false, account: null, host: "https://api.bambulab.com" });
+        setNote(String(err));
+      });
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  function sessionLapsed(message: string) {
+    const lower = message.toLowerCase();
+    return lower.includes("sign in again") || lower.includes("not signed in to bambu");
+  }
+
   async function loadDevices() {
+    setListing((phase) => (phase === "ready" ? "ready" : "loading"));
     try {
       setRows(await api.cloudDevices());
+      setListing("ready");
+      setNote(null);
     } catch (err) {
-      setNote(String(err));
+      const message = String(err);
+      setListing("error");
+      if (sessionLapsed(message)) {
+        setNote(message);
+        try {
+          const state = await api.cloudState();
+          setSession({ ...state, signedIn: false });
+        } catch {
+          setSession((current) =>
+            current
+              ? { ...current, signedIn: false }
+              : { signedIn: false, account: null, host: "https://api.bambulab.com" },
+          );
+        }
+        return;
+      }
+      setNote(`${message} Refresh to try again, or sign out and sign in again.`);
     }
   }
 
@@ -90,9 +120,15 @@ export function CloudPanel({
       const step = await api.cloudLogin(email.trim(), password);
       setPassword("");
       if (step.needsCode) {
+        const kind = step.kind === "authenticator" ? "authenticator" : "email";
+        setCodeKind(kind);
         setTfaKey(step.tfaKey ?? "");
         setStage("code");
-        setNote("Bambu sent a six-digit code to that address.");
+        setNote(
+          kind === "authenticator"
+            ? "Enter the code from your authenticator app."
+            : "Bambu sent a six-digit code to that address.",
+        );
       } else {
         setSession(await api.cloudState());
         setStage("form");
@@ -109,7 +145,7 @@ export function CloudPanel({
     setBusy(true);
     setNote(null);
     try {
-      await api.cloudVerify(email.trim(), tfaKey, code.trim());
+      await api.cloudVerify(email.trim(), tfaKey, code.trim(), codeKind);
       setCode("");
       setStage("form");
       setSession(await api.cloudState());
@@ -139,7 +175,9 @@ export function CloudPanel({
       await api.cloudSignOut();
       setSession(await api.cloudState());
       setRows(null);
+      setListing("idle");
       setStage("form");
+      setCodeKind("email");
       setNote(null);
     } catch (err) {
       setNote(String(err));
@@ -181,13 +219,17 @@ export function CloudPanel({
         <p className="cloud-line dim">reading the account…</p>
       ) : session.signedIn ? (
         <>
-          <p className="cloud-line">
-            signed in as <span className="ink">{session.account ?? "an account"}</span>
-          </p>
-          <p className="cloud-host dim">{session.host.replace(/^https?:\/\//, "")}</p>
+          <div className="cloud-status">
+            <p className="cloud-line">
+              signed in as <span className="ink">{session.account ?? "an account"}</span>
+            </p>
+            <p className="cloud-host dim">{session.host.replace(/^https?:\/\//, "")}</p>
+          </div>
 
           {rows === null ? (
-            <p className="cloud-line dim">asking the cloud for the printers…</p>
+            listing === "error" ? null : (
+              <p className="cloud-line dim">asking the cloud for the printers…</p>
+            )
           ) : rows.length === 0 ? (
             <p className="cloud-empty">No printers on this account.</p>
           ) : (
@@ -280,10 +322,10 @@ export function CloudPanel({
           ) : (
             <div className="cloud-form">
               <label>
-                <span>Code</span>
+                <span>{codeKind === "authenticator" ? "Authenticator code" : "Email code"}</span>
                 <Input
                   inputMode="numeric"
-                  aria-label="Code"
+                  aria-label={codeKind === "authenticator" ? "Authenticator code" : "Email code"}
                   value={code}
                   autoComplete="one-time-code"
                   onChange={(event) => setCode(event.target.value)}

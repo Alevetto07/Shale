@@ -382,4 +382,67 @@ mod tests {
         let err = parse(b"<html>").unwrap_err();
         assert!(err.to_string().contains("no header block"), "{err}");
     }
+
+    /// The client writes the Authorization header it was given, and reads a
+    /// 401 body back. The header value is a fixture, not a credential.
+    #[test]
+    fn an_authorization_header_is_sent_and_a_401_body_is_returned() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 2048];
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            loop {
+                match std::io::Read::read(&mut stream, &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(&buf[..n]);
+                        if raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&raw).into_owned());
+            let body = br#"{"message":"The client must authenticate itself to get the requested response."}"#;
+            let response = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+            let _ = std::io::Write::write_all(&mut stream, body);
+        });
+
+        let headers = [
+            ("Authorization", "Bearer access-fixture".to_string()),
+            ("Content-Type", "application/json".to_string()),
+        ];
+        let response = send(
+            "POST",
+            &format!("http://127.0.0.1:{port}/v1/user-service/user/refreshtoken"),
+            &headers,
+            Some(br#"{"refreshToken":"refresh-fixture"}"#.to_vec()),
+        )
+        .unwrap();
+        assert_eq!(response.status, 401);
+        let message = String::from_utf8(response.body).unwrap();
+        assert!(message.contains("authenticate itself"), "{message}");
+        assert!(!message.contains("access-fixture"), "{message}");
+        assert!(!message.contains("refresh-fixture"), "{message}");
+        let request = rx.recv().unwrap();
+        assert!(
+            request.contains("POST /v1/user-service/user/refreshtoken HTTP/1.1"),
+            "{request}"
+        );
+        assert!(
+            request
+                .lines()
+                .any(|line| line == "Authorization: Bearer access-fixture"),
+            "{request}"
+        );
+        server.join().unwrap();
+    }
 }

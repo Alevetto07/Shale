@@ -74,7 +74,9 @@ function sortsFor(library: ModelLibrary): { value: string; label: string }[] {
 }
 
 export function ModelsDiscover(props: ModelsDiscoverProps) {
-  const thingiverseLocked = props.library === "thingiverse" && !props.tokenConfigured;
+  const tokenRefused = (props.error ?? "").toLowerCase().includes("app token");
+  const thingiverseLocked =
+    props.library === "thingiverse" && (!props.tokenConfigured || tokenRefused);
   const pageSize = 20;
   const pages = Math.max(1, Math.ceil(props.total / pageSize));
   const selected = props.listing && props.listing.card.id === props.listingId ? props.listing : null;
@@ -113,7 +115,11 @@ export function ModelsDiscover(props: ModelsDiscoverProps) {
 
       {thingiverseLocked ? (
         <section className="models-empty" aria-label="Thingiverse token">
-          <h2>Thingiverse needs an app token</h2>
+          <h2>
+            {props.tokenConfigured
+              ? "Thingiverse refused the app token"
+              : "Thingiverse needs an app token"}
+          </h2>
           <p>
             Create a desktop app on the{" "}
             <a href={THINGIVERSE_DEVELOPERS} target="_blank" rel="noreferrer">

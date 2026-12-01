@@ -124,7 +124,13 @@ pub fn ticket_exchange_request(host: &str, ticket: &str) -> HttpRequest {
             ("Accept".to_string(), "application/json".to_string()),
             ("Content-Type".to_string(), "application/json".to_string()),
         ],
-        body: Some(b"{}".to_vec()),
+        // Studio's plugin posts the ticket in the path and again in the body.
+        // The call name stays generic so a log line cannot echo the ticket.
+        body: Some(
+            serde_json::json!({ "ticket": ticket })
+                .to_string()
+                .into_bytes(),
+        ),
     }
 }
 
@@ -139,7 +145,11 @@ pub fn ticket_exchange_body_request(host: &str, ticket: &str) -> HttpRequest {
             ("Accept".to_string(), "application/json".to_string()),
             ("Content-Type".to_string(), "application/json".to_string()),
         ],
-        body: Some(serde_json::json!({ "ticket": ticket }).to_string().into_bytes()),
+        body: Some(
+            serde_json::json!({ "ticket": ticket })
+                .to_string()
+                .into_bytes(),
+        ),
     }
 }
 
@@ -183,20 +193,48 @@ pub fn tokens_from_value(value: &serde_json::Value) -> Option<(String, String, i
         .or_else(|| source.get("token"))
         .and_then(|item| item.as_str())
         .filter(|text| !text.is_empty())?;
+    // An absent refresh token stays empty. Copying the access token into its
+    // place made every later call look refreshable, and Bambu then refused it.
     let refresh = source
         .get("refreshToken")
         .or_else(|| source.get("refresh_token"))
         .and_then(|item| item.as_str())
         .filter(|text| !text.is_empty())
-        .unwrap_or(access);
-    let expires = source
-        .get("expiresIn")
-        .and_then(|item| {
-            item.as_i64()
-                .or_else(|| item.as_str().and_then(|text| text.parse().ok()))
-        })
-        .unwrap_or(86_400);
-    Some((access.to_string(), refresh.to_string(), expires))
+        .unwrap_or("")
+        .to_string();
+    let expires = [
+        "expiresIn",
+        "expires_in",
+        "refreshExpiresIn",
+        "refresh_expires_in",
+    ]
+    .iter()
+    .find_map(|key| json_i64(source.get(*key)))
+    .unwrap_or(86_400);
+    Some((access.to_string(), refresh, expires))
+}
+
+/// A number Bambu sends as a JSON number or as a string. `expires_in` on the
+/// web sign-in message is a string; `expiresIn` on the API is a number.
+pub fn json_i64(value: Option<&serde_json::Value>) -> Option<i64> {
+    match value? {
+        serde_json::Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|n| n as i64)),
+        serde_json::Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// `expiresIn` is a duration in seconds (a year, in Studio's captures). The
+/// web page also sends `expires_in`. A value that is already a unix time
+/// (after 2001) is kept as a deadline so it is not added to "now" a second time.
+pub fn expiry_deadline(raw: Option<i64>, now: i64) -> i64 {
+    match raw {
+        Some(value) if value >= 1_000_000_000 => value,
+        Some(value) if value > 0 => now.saturating_add(value),
+        _ => now.saturating_add(86_400),
+    }
 }
 
 pub fn account_from_profile(body: &[u8]) -> Option<String> {
@@ -215,14 +253,34 @@ pub fn account_from_profile(body: &[u8]) -> Option<String> {
 }
 
 pub fn login_with_code(account: &str, code: &str, tfa_key: &str) -> Call {
+    let mut body = serde_json::json!({ "account": account, "code": code });
+    // The key ties the code to the attempt that asked for it. A verifyCode
+    // answer that did not carry one must not send an empty field.
+    if !tfa_key.is_empty() {
+        body["tfaKey"] = serde_json::json!(tfa_key);
+    }
     json(
         "POST /v1/user-service/user/login (code)",
         "POST",
         "/v1/user-service/user/login",
-        serde_json::json!({ "account": account, "code": code, "tfaKey": tfa_key }),
+        body,
     )
 }
 
+/// Authenticator step. `loginType: tfa` comes back with a `tfaKey`; the code
+/// the person reads from the app is `tfaCode` on the same login route.
+pub fn login_with_authenticator(account: &str, code: &str, tfa_key: &str) -> Call {
+    json(
+        "POST /v1/user-service/user/login (authenticator)",
+        "POST",
+        "/v1/user-service/user/login",
+        serde_json::json!({ "account": account, "tfaKey": tfa_key, "tfaCode": code }),
+    )
+}
+
+/// The refresh body. The access token does not go in here: Bambu's gateway
+/// refuses the call with 401 unless it is also sent as `Authorization: Bearer`.
+/// [`refresh_request`] is the call the session makes.
 pub fn refresh(refresh_token: &str) -> Call {
     json(
         "POST /v1/user-service/user/refreshtoken",
@@ -230,6 +288,14 @@ pub fn refresh(refresh_token: &str) -> Call {
         "/v1/user-service/user/refreshtoken",
         serde_json::json!({ "refreshToken": refresh_token }),
     )
+}
+
+/// Studio's refresh, from the networking-plugin captures: the access token in
+/// `Authorization`, and `{"refreshToken": ...}` in the body. The header is the
+/// access token, not the refresh token. Omitting it is what produces
+/// `401 The client must authenticate itself to get the requested response.`
+pub fn refresh_request(host: &str, access_token: &str, refresh_token: &str) -> HttpRequest {
+    refresh(refresh_token).into_request(host, Some(access_token))
 }
 
 pub fn profile() -> Call {
@@ -366,7 +432,9 @@ impl CloudDevice {
     }
 }
 
-fn optional_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+fn optional_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(match value {
         None | Some(serde_json::Value::Null) => None,
@@ -377,7 +445,9 @@ fn optional_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opti
     })
 }
 
-fn optional_f64<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+fn optional_f64<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f64>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(match value {
         Some(serde_json::Value::Number(number)) => number.as_f64(),
@@ -411,7 +481,9 @@ impl CloudTask {
             Some(serde_json::Value::Number(number)) if number.as_i64() == Some(2) => {
                 "finished".into()
             }
-            Some(serde_json::Value::Number(number)) if number.as_i64() == Some(3) => "failed".into(),
+            Some(serde_json::Value::Number(number)) if number.as_i64() == Some(3) => {
+                "failed".into()
+            }
             Some(serde_json::Value::Number(number)) => format!("status {number}"),
             Some(serde_json::Value::String(text)) if !text.trim().is_empty() => text.clone(),
             _ => "unknown".into(),
@@ -508,9 +580,13 @@ pub struct LoginAnswer {
     pub access_token: Option<String>,
     #[serde(default)]
     pub refresh_token: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "expires_in", deserialize_with = "flexible_i64")]
     pub expires_in: Option<i64>,
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "refresh_expires_in",
+        deserialize_with = "flexible_i64"
+    )]
     pub refresh_expires_in: Option<i64>,
     #[serde(default)]
     pub tfa_key: Option<String>,
@@ -518,21 +594,119 @@ pub struct LoginAnswer {
     pub access_method: Option<String>,
 }
 
+/// Which code Bambu asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeKind {
+    /// `loginType: verifyCode` — a code sent to the email address.
+    Email,
+    /// `loginType: tfa` — a code from an authenticator, tied to `tfaKey`.
+    Authenticator,
+}
+
+/// Tokens a sign-in or a refresh actually issued.
+pub struct Issued<'a> {
+    pub access: &'a str,
+    pub refresh: &'a str,
+    /// False when Bambu did not send a refresh token. The access token is then
+    /// used until it is refused; there is nothing to refresh with.
+    pub refresh_usable: bool,
+}
+
 impl LoginAnswer {
     /// Bambu sometimes answers 200 with a complaint in the body; this is where
     /// that becomes an error instead of a silent empty token.
     pub fn tokens(&self) -> Option<(&str, &str)> {
-        match (self.access_token.as_deref(), self.refresh_token.as_deref()) {
-            (Some(access), Some(refresh)) if !access.is_empty() && !refresh.is_empty() => {
-                Some((access, refresh))
-            }
-            _ => None,
+        let issued = self.session()?;
+        issued
+            .refresh_usable
+            .then_some((issued.access, issued.refresh))
+    }
+
+    /// An access token is enough to be signed in. A missing refresh token is
+    /// recorded as not usable, rather than failing the sign-in.
+    pub fn session(&self) -> Option<Issued<'_>> {
+        let access = self
+            .access_token
+            .as_deref()
+            .filter(|token| !token.is_empty())?;
+        match self
+            .refresh_token
+            .as_deref()
+            .filter(|token| !token.is_empty())
+        {
+            Some(refresh) => Some(Issued {
+                access,
+                refresh,
+                refresh_usable: true,
+            }),
+            None => Some(Issued {
+                access,
+                refresh: access,
+                refresh_usable: false,
+            }),
         }
     }
 
     pub fn wants_code(&self) -> bool {
-        self.login_type.as_deref() == Some("verifyCode") && self.tfa_key.is_some()
+        self.code_request().is_some()
     }
+
+    /// `verifyCode` is the email code. `tfa` is the authenticator, and it
+    /// carries `tfaKey`. A body that already holds an access token is a
+    /// finished sign-in, even if a leftover `loginType` is set.
+    pub fn code_request(&self) -> Option<(CodeKind, String)> {
+        if self
+            .access_token
+            .as_deref()
+            .is_some_and(|token| !token.is_empty())
+        {
+            return None;
+        }
+        let kind = match self.login_type.as_deref() {
+            Some("verifyCode") => CodeKind::Email,
+            Some("tfa") => CodeKind::Authenticator,
+            _ => return None,
+        };
+        Some((kind, self.tfa_key.clone().unwrap_or_default()))
+    }
+}
+
+fn flexible_i64<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i64>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(json_i64(Some(&value)))
+}
+
+/// A display name from a login or profile object. Tokens are not names.
+pub fn account_from_value(value: &serde_json::Value) -> Option<String> {
+    let object = value.as_object()?;
+    let nested = object.get("data").and_then(|item| item.as_object());
+    let source = nested.unwrap_or(object);
+    label_from(source).or_else(|| {
+        source
+            .get("user")
+            .and_then(|item| item.as_object())
+            .and_then(label_from)
+    })
+}
+
+fn label_from(source: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    for key in ["account", "email", "name"] {
+        let Some(text) = source.get(key).and_then(|item| item.as_str()) else {
+            continue;
+        };
+        let text = text.trim();
+        if text.is_empty() || text.len() > 200 {
+            continue;
+        }
+        // A token is long and has no @. A name or an email is not.
+        if text.len() > 80 && !text.contains('@') {
+            continue;
+        }
+        return Some(text.to_string());
+    }
+    None
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -656,7 +830,8 @@ mod tests {
         assert_eq!(request.name, "POST /v1/user-service/user/ticket");
         assert!(request.url.contains(ticket));
         assert!(!request.name.contains(ticket));
-        let body = br#"{"accessToken":"access-secret","refreshToken":"refresh-secret","expiresIn":3600}"#;
+        let body =
+            br#"{"accessToken":"access-secret","refreshToken":"refresh-secret","expiresIn":3600}"#;
         let (access, refresh, expires) = tokens_from_ticket_body(body).unwrap();
         assert_eq!(access, "access-secret");
         assert_eq!(refresh, "refresh-secret");
@@ -665,5 +840,85 @@ mod tests {
         assert_eq!(tokens_from_ticket_body(wrapped).unwrap().2, 120);
         let profile = br#"{"data":{"account":"a@b.c","name":"Ada"}}"#;
         assert_eq!(account_from_profile(profile).as_deref(), Some("a@b.c"));
+        let body = request.body.unwrap();
+        let text = String::from_utf8(body).unwrap();
+        assert!(text.contains(ticket));
+        assert!(!request.name.contains(ticket));
+    }
+
+    #[test]
+    fn a_refresh_carries_the_access_token_and_keeps_it_out_of_the_url() {
+        let request = refresh_request(GLOBAL_HOST, "access-secret", "refresh-secret");
+        assert_eq!(
+            request.url,
+            "https://api.bambulab.com/v1/user-service/user/refreshtoken"
+        );
+        assert!(request
+            .headers
+            .iter()
+            .any(|(name, value)| { name == "Authorization" && value == "Bearer access-secret" }));
+        let printed = format!("{request:?}");
+        let body = String::from_utf8(request.body.unwrap()).unwrap();
+        assert!(body.contains("\"refreshToken\":\"refresh-secret\""));
+        assert!(!request.url.contains("access-secret"));
+        assert!(!request.url.contains("refresh-secret"));
+        assert!(!printed.contains("access-secret"), "{printed}");
+        assert!(!printed.contains("refresh-secret"), "{printed}");
+    }
+
+    #[test]
+    fn the_web_sign_in_expiry_is_read_from_expires_in() {
+        let body = br#"{"command":"user_login","data":{"token":"access-secret","refresh_token":"refresh-secret","expires_in":"31536000","user":{"account":"a@b.c","name":"Ada"}}}"#;
+        let value: serde_json::Value = serde_json::from_slice(body).unwrap();
+        let (access, refresh, expires) = tokens_from_value(&value).unwrap();
+        assert_eq!(access, "access-secret");
+        assert_eq!(refresh, "refresh-secret");
+        assert_eq!(expires, 31_536_000);
+        assert_eq!(account_from_value(&value).as_deref(), Some("a@b.c"));
+        let missing = br#"{"accessToken":"only-access"}"#;
+        let (access, refresh, _) =
+            tokens_from_value(&serde_json::from_slice::<serde_json::Value>(missing).unwrap())
+                .unwrap();
+        assert_eq!(access, "only-access");
+        assert!(refresh.is_empty());
+    }
+
+    #[test]
+    fn an_authenticator_answer_asks_for_a_code_and_a_token_answer_does_not() {
+        let tfa: LoginAnswer =
+            serde_json::from_str(r#"{"loginType":"tfa","tfaKey":"key-9"}"#).unwrap();
+        assert_eq!(
+            tfa.code_request(),
+            Some((CodeKind::Authenticator, "key-9".into()))
+        );
+        let email: LoginAnswer =
+            serde_json::from_str(r#"{"loginType":"verifyCode","expires_in":"120"}"#).unwrap();
+        assert_eq!(email.expires_in, Some(120));
+        assert!(email.wants_code());
+        let done: LoginAnswer = serde_json::from_str(
+            r#"{"loginType":"verifyCode","accessToken":"a","expiresIn":3600}"#,
+        )
+        .unwrap();
+        assert!(!done.wants_code());
+        assert!(!done.session().unwrap().refresh_usable);
+        assert_eq!(expiry_deadline(Some(3600), 1_700_000_000), 1_700_003_600);
+        assert_eq!(
+            expiry_deadline(Some(1_800_000_000), 1_700_000_000),
+            1_800_000_000
+        );
+    }
+
+    #[test]
+    fn the_authenticator_call_sends_tfa_code_and_not_the_email_field() {
+        let call = login_with_authenticator("a@b.c", "654321", "key-9");
+        let request = call.into_request(GLOBAL_HOST, None);
+        let body = String::from_utf8(request.body.unwrap()).unwrap();
+        assert!(body.contains("\"tfaCode\":\"654321\""));
+        assert!(body.contains("\"tfaKey\":\"key-9\""));
+        assert!(!body.contains("\"code\""));
+        assert!(request
+            .headers
+            .iter()
+            .all(|(name, _)| name != "Authorization"));
     }
 }
