@@ -60,7 +60,9 @@ pub fn state() -> CloudState {
     }
 }
 
-pub(crate) fn lock(state: &CloudState) -> Result<std::sync::MutexGuard<'_, Cloud<HttpTransport>>, String> {
+pub(crate) fn lock(
+    state: &CloudState,
+) -> Result<std::sync::MutexGuard<'_, Cloud<HttpTransport>>, String> {
     let mut cloud = state
         .cloud
         .lock()
@@ -92,9 +94,11 @@ pub fn cloud_state(state: tauri::State<CloudState>) -> Result<Session, String> {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginStep {
-    /// True when Bambu wants the six-digit code before it will hand out tokens.
+    /// True when Bambu wants a code before it will hand out tokens.
     pub needs_code: bool,
     pub tfa_key: Option<String>,
+    /// `email` for the message Bambu sends, `authenticator` for an app code.
+    pub kind: Option<String>,
 }
 
 /// Sign in with the address and the password. When Bambu asks for a code, the
@@ -114,14 +118,22 @@ pub fn cloud_login(
         shale_host::cloud::SignIn::SignedIn => Ok(LoginStep {
             needs_code: false,
             tfa_key: None,
+            kind: None,
         }),
-        shale_host::cloud::SignIn::NeedsCode { tfa_key } => {
-            // A failure to send the code is worth saying: the field would
-            // otherwise sit there waiting for a code that is not coming.
-            cloud.send_code(&email).map_err(|err| err.to_string())?;
+        shale_host::cloud::SignIn::NeedsCode { tfa_key, kind } => {
+            // An email code has to be sent. An authenticator code is already
+            // on the person's phone, so there is nothing to send.
+            let kind = match kind {
+                shale_host::cloud::CodeKind::Email => {
+                    cloud.send_code(&email).map_err(|err| err.to_string())?;
+                    "email"
+                }
+                shale_host::cloud::CodeKind::Authenticator => "authenticator",
+            };
             Ok(LoginStep {
                 needs_code: true,
                 tfa_key: Some(tfa_key),
+                kind: Some(kind.to_string()),
             })
         }
     }
@@ -153,10 +165,15 @@ pub fn cloud_verify(
     email: String,
     tfa_key: String,
     code: String,
+    kind: Option<String>,
 ) -> Result<(), String> {
+    let kind = match kind.as_deref() {
+        Some("authenticator") | Some("tfa") => shale_host::cloud::CodeKind::Authenticator,
+        _ => shale_host::cloud::CodeKind::Email,
+    };
     let mut cloud = lock(&state)?;
     cloud
-        .submit_code(&email, &tfa_key, &code)
+        .submit_code(&email, &tfa_key, &code, kind)
         .map(|_| ())
         .map_err(|err| err.to_string())
 }
@@ -164,7 +181,10 @@ pub fn cloud_verify(
 /// Global, or China (`CN` / `China` / `zh-CN`) which uses `api.bambulab.cn`.
 /// Switching region while signed in signs out: the two clouds do not share tokens.
 #[tauri::command]
-pub fn cloud_set_region(state: tauri::State<CloudState>, region: String) -> Result<Session, String> {
+pub fn cloud_set_region(
+    state: tauri::State<CloudState>,
+    region: String,
+) -> Result<Session, String> {
     let mut cloud = lock(&state)?;
     cloud.set_region(&region).map_err(|err| err.to_string())?;
     Ok(Session {
@@ -234,11 +254,7 @@ pub fn cloud_send(
         .map_err(|err| format!("cannot read the G-code at {}: {err}", path.display()))?;
     let (printer_id, solids) = {
         let inner = crate::lock(&app)?;
-        let solids = crate::preview_for_path(
-            &inner,
-            &path,
-            colour.as_deref().unwrap_or("#FFFFFF"),
-        );
+        let solids = crate::preview_for_path(&inner, &path, colour.as_deref().unwrap_or("#FFFFFF"));
         (inner.printer_id.clone().unwrap_or_default(), solids)
     };
     let mapping = ams_mapping.unwrap_or_default();

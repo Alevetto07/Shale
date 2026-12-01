@@ -362,8 +362,8 @@ export const cloudState = () => invoke<CloudSession>("cloud_state");
 export const cloudLogin = (email: string, password: string) =>
   invoke<CloudLoginStep>("cloud_login", { email, password });
 export const cloudLoginWeb = () => invoke<CloudSession>("cloud_login_web");
-export const cloudVerify = (email: string, tfaKey: string, code: string) =>
-  invoke<void>("cloud_verify", { email, tfaKey, code });
+export const cloudVerify = (email: string, tfaKey: string, code: string, kind?: string) =>
+  invoke<void>("cloud_verify", { email, tfaKey, code, kind });
 export const cloudSignOut = () => invoke<void>("cloud_sign_out");
 export const cloudSetRegion = (region: string) =>
   invoke<CloudSession>("cloud_set_region", { region });
@@ -1096,6 +1096,8 @@ export interface CloudSession {
 export interface CloudLoginStep {
   needsCode: boolean;
   tfaKey: string | null;
+  /** `email` when Bambu sent a code, `authenticator` for an app code. */
+  kind?: "email" | "authenticator" | null;
 }
 
 /// One printer in the account, as the cloud describes it.

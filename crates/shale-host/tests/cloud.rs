@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use shale_host::cloud::http::Response;
 use shale_host::cloud::{
-    api, devices, Cloud, CloudError, HttpRequest, HttpTransport, MemoryStore, SecretStore, SignIn,
-    Transport,
+    api, devices, Cloud, CloudError, CodeKind, HttpRequest, HttpTransport, MemoryStore,
+    SecretStore, SignIn, Transport,
 };
 
 /// Answers in order, and remembers what it was asked.
@@ -123,7 +123,8 @@ fn a_code_request_is_an_answer_and_not_a_failure() {
     assert_eq!(
         outcome,
         SignIn::NeedsCode {
-            tfa_key: "key-1".into()
+            tfa_key: "key-1".into(),
+            kind: CodeKind::Email,
         }
     );
     assert!(!cloud.signed_in());
@@ -139,7 +140,9 @@ fn the_code_completes_the_same_sign_in() {
     let mut cloud = cloud(script.clone(), store.clone());
 
     assert_eq!(
-        cloud.submit_code("a@b.c", "key-1", "123456").unwrap(),
+        cloud
+            .submit_code("a@b.c", "key-1", "123456", CodeKind::Email)
+            .unwrap(),
         SignIn::SignedIn
     );
     let sent = String::from_utf8(script.seen()[0].body.clone().unwrap()).unwrap();
@@ -154,7 +157,9 @@ fn a_wrong_code_says_which_call_refused_it_and_what_bambu_said() {
     let store = Arc::new(MemoryStore::default());
     let mut cloud = cloud(script, store);
 
-    let err = cloud.submit_code("a@b.c", "key-1", "000000").unwrap_err();
+    let err = cloud
+        .submit_code("a@b.c", "key-1", "000000", CodeKind::Email)
+        .unwrap_err();
     match &err {
         CloudError::Status {
             call,
@@ -193,6 +198,24 @@ fn an_expired_token_is_refreshed_before_it_is_used() {
     assert_eq!(
         seen[0].url,
         "https://api.bambulab.com/v1/user-service/user/refreshtoken"
+    );
+    assert!(
+        seen[0]
+            .headers
+            .iter()
+            .any(|(name, value)| { name == "Authorization" && value == "Bearer old" }),
+        "the refresh call must carry the access token, not omit it: {:?}",
+        seen[0]
+            .headers
+            .iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>()
+    );
+    let refresh_body = String::from_utf8(seen[0].body.clone().unwrap()).unwrap();
+    assert!(refresh_body.contains("\"refreshToken\":\"r1\""));
+    assert!(
+        !format!("{:?}", seen[0]).contains("old"),
+        "the access token was logged"
     );
     assert_eq!(
         seen[1].url,
@@ -358,7 +381,9 @@ fn a_recorded_bind_list_is_read_without_calling_the_old_route() {
         "https://api.bambulab.com/v1/iot-service/api/user/bind"
     );
     assert!(
-        !seen.iter().any(|request| request.url.contains("device/list")),
+        !seen
+            .iter()
+            .any(|request| request.url.contains("device/list")),
         "the removed route was called: {seen:?}"
     );
     assert_eq!(
@@ -386,9 +411,7 @@ fn a_china_account_uses_the_china_host_and_a_later_run_remembers_it() {
     session.set_region("CN").unwrap();
     session.sign_in("a@b.c", "pw").unwrap();
     assert_eq!(session.devices().unwrap().len(), 1);
-    assert!(script.seen()[0]
-        .url
-        .starts_with("https://api.bambulab.cn/"));
+    assert!(script.seen()[0].url.starts_with("https://api.bambulab.cn/"));
     assert_eq!(
         script.seen()[1].url,
         "https://api.bambulab.cn/v1/iot-service/api/user/bind"
@@ -426,7 +449,10 @@ fn a_missing_route_is_not_shown_as_the_raw_404_body() {
     assert!(!text.contains("error_msg"), "{text}");
     assert!(!text.contains("ACCESS-CODE-SECRET"), "{text}");
     assert!(!text.contains("access-secret-token"), "{text}");
-    assert!(!format!("{err:?}").contains("ACCESS-CODE-SECRET"), "{err:?}");
+    assert!(
+        !format!("{err:?}").contains("ACCESS-CODE-SECRET"),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -518,4 +544,342 @@ fn the_real_client_speaks_http_to_a_loopback_server() {
         .unwrap();
     assert_eq!(second.json().unwrap()["a"], 1);
     server.join().unwrap();
+}
+
+/// One mocked Bambu API for the whole sign-in story: password, email code,
+/// authenticator, a live token, an expired token, a refresh that answers 401,
+/// the printer list, an empty list, a closed port, and sign-out then sign-in.
+/// The China host is checked on the same story with the script transport,
+/// because pointing the loopback client at `api.bambulab.cn` would leave the mock.
+#[test]
+fn the_cloud_flow_covers_sign_in_codes_refresh_and_sign_out() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_seen = Arc::clone(&seen);
+    let server_stop = Arc::clone(&stop);
+    let server = std::thread::spawn(move || serve_cloud(listener, server_seen, server_stop));
+    let _stop_on_drop = StopFlag(Arc::clone(&stop));
+
+    let store = Arc::new(MemoryStore::default());
+    let mut session = Cloud::new(&base, Arc::new(HttpTransport), store.clone());
+
+    // Password, then the printer list, with no refresh while the token is live.
+    assert_eq!(session.sign_in("a@b.c", "pw").unwrap(), SignIn::SignedIn);
+    assert_eq!(session.devices().unwrap().len(), 1);
+    assert_eq!(session.devices().unwrap()[0].name, "Shed A1");
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|hit| hit.path != "/v1/user-service/user/refreshtoken"),
+        "a fresh token must not be refreshed"
+    );
+
+    session.sign_out().unwrap();
+    assert!(!session.signed_in());
+    assert!(store.get("cloud.access").unwrap().is_none());
+    assert_eq!(session.sign_in("a@b.c", "pw").unwrap(), SignIn::SignedIn);
+    assert!(session.signed_in());
+
+    // Email verification code.
+    session.sign_out().unwrap();
+    assert_eq!(
+        session.sign_in("a@b.c", "code").unwrap(),
+        SignIn::NeedsCode {
+            tfa_key: "key-1".into(),
+            kind: CodeKind::Email,
+        }
+    );
+    session.send_code("a@b.c").unwrap();
+    assert_eq!(
+        session
+            .submit_code("a@b.c", "key-1", "123456", CodeKind::Email)
+            .unwrap(),
+        SignIn::SignedIn
+    );
+
+    // Authenticator.
+    session.sign_out().unwrap();
+    assert_eq!(
+        session.sign_in("a@b.c", "tfa").unwrap(),
+        SignIn::NeedsCode {
+            tfa_key: "tfa-key".into(),
+            kind: CodeKind::Authenticator,
+        }
+    );
+    assert_eq!(
+        session
+            .submit_code("a@b.c", "tfa-key", "654321", CodeKind::Authenticator)
+            .unwrap(),
+        SignIn::SignedIn
+    );
+
+    // Empty printer list.
+    session.sign_out().unwrap();
+    assert_eq!(session.sign_in("a@b.c", "empty").unwrap(), SignIn::SignedIn);
+    assert!(session.devices().unwrap().is_empty());
+
+    // Expired locally, refresh refused, access token still good.
+    session.sign_out().unwrap();
+    store.set("cloud.access", "access-ok").unwrap();
+    store.set("cloud.refresh", "dead").unwrap();
+    store.set("cloud.expires", "1").unwrap();
+    store.set("cloud.account", "a@b.c").unwrap();
+    let mut expired = Cloud::new(&base, Arc::new(HttpTransport), store.clone());
+    expired.load();
+    let before = seen.lock().unwrap().len();
+    assert_eq!(expired.devices().unwrap().len(), 1);
+    {
+        let hits = seen.lock().unwrap();
+        let refresh: Vec<_> = hits[before..]
+            .iter()
+            .filter(|hit| hit.path == "/v1/user-service/user/refreshtoken")
+            .collect();
+        assert_eq!(refresh.len(), 1);
+        assert!(
+            refresh[0].authorized,
+            "refresh without the access token is the 401"
+        );
+    }
+    let again = seen.lock().unwrap().len();
+    assert_eq!(expired.devices().unwrap().len(), 1);
+    assert!(
+        seen.lock().unwrap()[again..]
+            .iter()
+            .all(|hit| hit.path != "/v1/user-service/user/refreshtoken"),
+        "a refused refresh is not asked again"
+    );
+    assert!(expired.signed_in());
+
+    // Expired, refresh refused, access token refused: clear the session.
+    store.set("cloud.access", "access-stale").unwrap();
+    store.set("cloud.refresh", "dead").unwrap();
+    store.set("cloud.expires", "1").unwrap();
+    store.set("cloud.account", "a@b.c").unwrap();
+    store.set("cloud.refresh_ok", "1").unwrap();
+    let mut stale = Cloud::new(&base, Arc::new(HttpTransport), store.clone());
+    stale.load();
+    let err = stale.devices().unwrap_err();
+    assert_eq!(err, CloudError::NeedsSignIn);
+    let text = err.to_string();
+    assert!(text.contains("Sign in again"), "{text}");
+    assert!(!text.contains("access-stale"), "{text}");
+    assert!(!text.contains("dead"), "{text}");
+    assert!(!stale.signed_in());
+    assert!(store.get("cloud.access").unwrap().is_none());
+    assert!(store.get("cloud.refresh").unwrap().is_none());
+
+    // The network is down. The session stays, and the error names the call.
+    store.set("cloud.access", "access-ok").unwrap();
+    store.set("cloud.refresh", "refresh-ok").unwrap();
+    store
+        .set(
+            "cloud.expires",
+            &(shale_host::cloud::now_unix() + 3600).to_string(),
+        )
+        .unwrap();
+    store.set("cloud.account", "a@b.c").unwrap();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let mut offline = Cloud::new(
+        &format!("http://127.0.0.1:{closed_port}"),
+        Arc::new(HttpTransport),
+        store.clone(),
+    );
+    offline.load();
+    let err = offline.devices().unwrap_err();
+    assert!(matches!(err, CloudError::Unreachable { .. }), "{err}");
+    assert!(offline.signed_in());
+    assert!(!err.to_string().contains("access-ok"), "{err}");
+
+    // China is a different host, and it does not keep the global tokens.
+    let script = Script::new(vec![answer(
+        200,
+        r#"{"accessToken":"a","refreshToken":"r","expiresIn":3600}"#,
+    )]);
+    let cn_store = Arc::new(MemoryStore::default());
+    let mut china = cloud(script.clone(), cn_store);
+    china.set_region("China").unwrap();
+    assert_eq!(china.sign_in("a@b.c", "pw").unwrap(), SignIn::SignedIn);
+    assert!(script.seen()[0].url.starts_with("https://api.bambulab.cn/"));
+    china.sign_out().unwrap();
+    assert!(!china.signed_in());
+
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    server.join().unwrap();
+}
+
+struct StopFlag(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for StopFlag {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[derive(Clone)]
+struct Seen {
+    path: String,
+    authorized: bool,
+}
+
+fn serve_cloud(
+    listener: std::net::TcpListener,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) {
+    listener.set_nonblocking(true).unwrap();
+    while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    match std::io::Read::read(&mut stream, &mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            raw.extend_from_slice(&buf[..n]);
+                            if raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                                let header_end =
+                                    raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                                let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                                let length = head
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (name, value) = line.split_once(':')?;
+                                        name.eq_ignore_ascii_case("content-length")
+                                            .then(|| value.trim().parse::<usize>().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                                if raw.len() >= header_end + 4 + length {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if raw.is_empty() {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&raw).to_string();
+                let line = text.lines().next().unwrap_or("");
+                let mut parts = line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts
+                    .next()
+                    .unwrap_or("/")
+                    .split('?')
+                    .next()
+                    .unwrap_or("/")
+                    .to_string();
+                let authorized = text.lines().any(|header| {
+                    header
+                        .to_ascii_lowercase()
+                        .starts_with("authorization: bearer ")
+                        && header.trim().len() > "authorization: bearer ".len()
+                });
+                let head = text.split("\r\n\r\n").next().unwrap_or("");
+                let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+                let bearer = bearer_kind(head);
+                seen.lock().unwrap().push(Seen {
+                    path: path.clone(),
+                    authorized,
+                });
+                let (status, payload) = cloud_answer(&method, &path, authorized, bearer, body);
+                let bytes = payload.into_bytes();
+                let response = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                );
+                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+                let _ = std::io::Write::write_all(&mut stream, &bytes);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn bearer_kind(head: &str) -> &'static str {
+    let Some(line) = head
+        .lines()
+        .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+    else {
+        return "none";
+    };
+    if line.contains("access-stale") {
+        "stale"
+    } else if line.contains("access-empty") {
+        "empty"
+    } else if line.to_ascii_lowercase().contains("bearer ") {
+        "other"
+    } else {
+        "none"
+    }
+}
+
+fn cloud_answer(
+    method: &str,
+    path: &str,
+    authorized: bool,
+    bearer: &str,
+    body: &str,
+) -> (u16, String) {
+    let refused =
+        r#"{"message":"The client must authenticate itself to get the requested response."}"#;
+    let tokens = |access: &str, refresh: &str| {
+        format!(r#"{{"accessToken":"{access}","refreshToken":"{refresh}","expiresIn":86400}}"#)
+    };
+    let printer =
+        r#"{"devices":[{"dev_id":"01","name":"Shed A1","online":true,"print_status":"IDLE"}]}"#;
+    match (method, path) {
+        ("POST", "/v1/user-service/user/login") => {
+            if body.contains("\"tfaCode\"") {
+                return if body.contains("654321") {
+                    (200, tokens("access-tfa", "refresh-tfa"))
+                } else {
+                    (400, r#"{"error":"the code is wrong"}"#.into())
+                };
+            }
+            if body.contains("\"code\":") {
+                return if body.contains("123456") {
+                    (200, tokens("access-code", "refresh-code"))
+                } else {
+                    (400, r#"{"error":"the code is wrong"}"#.into())
+                };
+            }
+            if body.contains("\"password\":\"code\"") {
+                return (200, r#"{"loginType":"verifyCode","tfaKey":"key-1"}"#.into());
+            }
+            if body.contains("\"password\":\"tfa\"") {
+                return (200, r#"{"loginType":"tfa","tfaKey":"tfa-key"}"#.into());
+            }
+            if body.contains("\"password\":\"empty\"") {
+                return (200, tokens("access-empty", "refresh-empty"));
+            }
+            (200, tokens("access-ok", "refresh-ok"))
+        }
+        ("POST", "/v1/user-service/user/sendemail/code") => (200, "{}".into()),
+        ("POST", "/v1/user-service/user/refreshtoken") => {
+            if !authorized || body.contains("\"refreshToken\":\"dead\"") {
+                (401, refused.into())
+            } else {
+                (200, tokens("access-new", "refresh-new"))
+            }
+        }
+        ("GET", "/v1/iot-service/api/user/bind") => match bearer {
+            "none" | "stale" => (401, refused.into()),
+            "empty" => (200, r#"{"devices":[]}"#.into()),
+            _ => (200, printer.into()),
+        },
+        _ => (404, r#"{"error":"no route"}"#.into()),
+    }
 }

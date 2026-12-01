@@ -25,10 +25,17 @@ enum LoginEvent {
 }
 
 pub(crate) enum BridgeAction {
-    Localhost { sequence: Value },
+    Localhost {
+        sequence: Value,
+    },
     Navigate(String),
     Ticket(String),
-    Tokens { access: String, refresh: String, expires_in: i64 },
+    Tokens {
+        access: String,
+        refresh: String,
+        expires_in: i64,
+        account: Option<String>,
+    },
 }
 
 pub async fn sign_in(app: &AppHandle, host: &str) -> Result<(String, String, i64, String), String> {
@@ -57,7 +64,9 @@ fn wait(
     let mut account = "Bambu account".to_string();
     let outcome: Result<(), String> = loop {
         if started.elapsed() > Duration::from_secs(600) {
-            break Err("The Bambu Lab sign-in window was open for ten minutes without finishing.".into());
+            break Err(
+                "The Bambu Lab sign-in window was open for ten minutes without finishing.".into(),
+            );
         }
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(LoginEvent::Bridge(payload)) => match interpret_bridge(&payload) {
@@ -70,10 +79,7 @@ fn wait(
                             "result": "success"
                         }
                     });
-                    let script = format!(
-                        "window.postMessage({}, \"*\")",
-                        ack
-                    );
+                    let script = format!("window.postMessage({}, \"*\")", ack);
                     let _ = window.eval(&script);
                 }
                 Some(BridgeAction::Navigate(url)) => {
@@ -88,7 +94,15 @@ fn wait(
                         break Ok(());
                     }
                 }
-                Some(BridgeAction::Tokens { access, refresh, expires_in }) => {
+                Some(BridgeAction::Tokens {
+                    access,
+                    refresh,
+                    expires_in,
+                    account: named,
+                }) => {
+                    if let Some(named) = named {
+                        account = named;
+                    }
                     adopted = Some((access, refresh, expires_in));
                     break Ok(());
                 }
@@ -114,17 +128,22 @@ fn wait(
     alive.store(false, Ordering::SeqCst);
     let _ = window.close();
     outcome?;
-    let (access, refresh, expires) = adopted.ok_or_else(|| "Bambu Lab did not return a sign-in.".to_string())?;
+    let (access, refresh, expires) =
+        adopted.ok_or_else(|| "Bambu Lab did not return a sign-in.".to_string())?;
     Ok((access, refresh, expires, account))
 }
 
 fn exchange(host: &str, ticket: &str) -> Option<(String, String, i64, String)> {
     let transport = shale_host::cloud::HttpTransport;
-    let first = transport.send(api::ticket_exchange_request(host, ticket)).ok()?;
+    let first = transport
+        .send(api::ticket_exchange_request(host, ticket))
+        .ok()?;
     let response = if (200..300).contains(&first.status) {
         first
     } else {
-        let second = transport.send(api::ticket_exchange_body_request(host, ticket)).ok()?;
+        let second = transport
+            .send(api::ticket_exchange_body_request(host, ticket))
+            .ok()?;
         if !(200..300).contains(&second.status) {
             return None;
         }
@@ -148,7 +167,12 @@ fn sign_in_page(host: &str) -> String {
     }
 }
 
-fn open_window(app: &AppHandle, page: &str, port: u16, tx: Sender<LoginEvent>) -> Result<tauri::WebviewWindow, String> {
+fn open_window(
+    app: &AppHandle,
+    page: &str,
+    port: u16,
+    tx: Sender<LoginEvent>,
+) -> Result<tauri::WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window("bambu-login") {
         let _ = existing.close();
     }
@@ -187,7 +211,9 @@ fn open_window(app: &AppHandle, page: &str, port: u16, tx: Sender<LoginEvent>) -
 
 fn listen(tx: Sender<LoginEvent>, alive: Arc<AtomicBool>) -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|err| err.to_string())?;
-    listener.set_nonblocking(true).map_err(|err| err.to_string())?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|err| err.to_string())?;
     let port = listener.local_addr().map_err(|err| err.to_string())?.port();
     std::thread::spawn(move || {
         while alive.load(Ordering::SeqCst) {
@@ -245,7 +271,10 @@ fn safe_redirect(raw: Option<&str>) -> String {
 
 pub(crate) fn interpret_bridge(payload: &str) -> Option<BridgeAction> {
     let value: Value = serde_json::from_str(payload).ok()?;
-    let command = value.get("command").and_then(|item| item.as_str()).unwrap_or("");
+    let command = value
+        .get("command")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
     match command {
         "get_localhost_url" => Some(BridgeAction::Localhost {
             sequence: value.get("sequence_id").cloned().unwrap_or(Value::Null),
@@ -269,10 +298,13 @@ pub(crate) fn interpret_bridge(payload: &str) -> Option<BridgeAction> {
             {
                 return Some(BridgeAction::Ticket(ticket.to_string()));
             }
-            api::tokens_from_value(&value).map(|(access, refresh, expires_in)| BridgeAction::Tokens {
-                access,
-                refresh,
-                expires_in,
+            api::tokens_from_value(&value).map(|(access, refresh, expires_in)| {
+                BridgeAction::Tokens {
+                    account: api::account_from_value(&value),
+                    access,
+                    refresh,
+                    expires_in,
+                }
             })
         }
         _ => None,
@@ -331,8 +363,12 @@ mod tests {
             Some(BridgeAction::Ticket(ticket)) => assert_eq!(ticket, "ticket-secret"),
             other => panic!("expected a ticket, got {}", other.is_some()),
         }
-        let line = "GET /login?ticket=ticket-secret&redirect_url=https%3A%2F%2Fbambulab.com%2Fen HTTP/1.1";
-        assert_eq!(query_param(line, "ticket").as_deref(), Some("ticket-secret"));
+        let line =
+            "GET /login?ticket=ticket-secret&redirect_url=https%3A%2F%2Fbambulab.com%2Fen HTTP/1.1";
+        assert_eq!(
+            query_param(line, "ticket").as_deref(),
+            Some("ticket-secret")
+        );
         assert_eq!(
             query_param(line, "redirect_url").as_deref(),
             Some("https://bambulab.com/en")
@@ -341,5 +377,24 @@ mod tests {
             safe_redirect(Some("https://evil.example/steal")),
             "https://bambulab.com/en/sign-in"
         );
+    }
+
+    #[test]
+    fn a_web_sign_in_keeps_the_account_and_an_absent_refresh_token() {
+        let payload = r#"{"command":"user_login","data":{"accessToken":"access-secret","expires_in":"31536000","user":{"account":"a@b.c"}}}"#;
+        match interpret_bridge(payload) {
+            Some(BridgeAction::Tokens {
+                access,
+                refresh,
+                expires_in,
+                account,
+            }) => {
+                assert_eq!(access, "access-secret");
+                assert!(refresh.is_empty(), "a missing refresh token stays empty");
+                assert_eq!(expires_in, 31_536_000);
+                assert_eq!(account.as_deref(), Some("a@b.c"));
+            }
+            other => panic!("expected tokens, got {}", other.is_some()),
+        }
     }
 }

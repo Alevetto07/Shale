@@ -238,7 +238,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown>):
       return cloudSession as T;
     case "cloud_login":
       cloudSession = mockCloud(false);
-      return { needsCode: true, tfaKey: "mock-tfa" } as T;
+      return { needsCode: true, tfaKey: "mock-tfa", kind: "email" } as T;
     case "cloud_devices":
       return (cloudSession.signedIn ? mockCloudDevices() : []) as T;
     case "cloud_send":
