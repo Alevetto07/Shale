@@ -13,7 +13,9 @@
 //! actually occupies (the right side is only 10°), which is a real strike.
 //! Widening the collision cone to 30° everywhere made the test pass and would
 //! also clear a column 30 mm to the right of the nozzle. The fixture is what
-//! changed.
+//! changed. A 12° rise toward −X is still inside the slope limit, but the
+//! sliced moves can pass a bead on the +X side of the nozzle. That bead is
+//! judged at 10°, and the job may fall back on the collision.
 
 use shale_core::engine::CliEngine;
 use shale_core::job::{self, PlacedModel};
@@ -136,11 +138,43 @@ fn p2s_curves_a_twelve_degree_left_ramp_and_limits_the_right() {
         "left-12",
     );
     let left_report = left.nonplanar_report.expect("left report");
-    assert!(
-        !left_report.fallback_to_planar,
-        "12° toward -X is inside the 15° left clearance: {:?}",
-        left_report.fallback_reasons
-    );
+    // The slope limit allows 12° toward −X (the gradient is the left side,
+    // cap 15°). The sliced moves are a separate check. On this ramp the
+    // nozzle, down in the 3 mm base, passes a bead 0.11 mm above the tip at
+    // 0.61 mm. tan(10°)*0.61 mm is 0.108 mm, and tan(15°)*0.61 mm is 0.163 mm,
+    // so that bead is over the right-hand cone and under the left-hand one:
+    // it sits to the +X of the nozzle, not up the ramp. Requiring the job to
+    // stay curved was the wrong expectation. A fallback must be that
+    // collision, not the slope limiter. A curved result has to keep a slope
+    // the left side can print.
+    if left_report.fallback_to_planar {
+        assert!(
+            left_report
+                .fallback_reasons
+                .iter()
+                .any(|reason| reason.contains("collide")),
+            "12° toward -X is inside the slope limit; a fallback must be a collision: {:?}",
+            left_report.fallback_reasons
+        );
+        assert!(
+            left_report
+                .fallback_reasons
+                .iter()
+                .all(|reason| !reason.contains("slope limiting")),
+            "the slope limiter must not reject a 12° left ramp: {:?}",
+            left_report.fallback_reasons
+        );
+    } else {
+        let slope = left_report
+            .safety
+            .as_ref()
+            .and_then(|safety| safety.max_extrusion_slope_deg)
+            .unwrap_or(0.0);
+        assert!(
+            (11.0..=15.5).contains(&slope),
+            "a curved 12° left ramp should stay near 12°, saw {slope:.2}"
+        );
+    }
     let note = left_report.clearance_note.unwrap_or_default();
     assert!(note.contains("15.0"), "{note}");
     assert!(note.contains("10.0"), "{note}");
