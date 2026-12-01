@@ -175,16 +175,37 @@ impl HeadEnvelope {
         }
         let silhouette = self.max_material_height_at(d);
         let clearance = self.measured_clearance();
+        let steep = clearance.max_deg().to_radians().tan().max(0.0);
         let cone = if d <= self.tip_land_radius_mm {
             // The orifice is round. The 0.1 mm squish tolerance was measured
             // for slopes up to about 12°. A measured side may be steeper, and
             // the bead it lays inside the land must not read as a strike.
             // The extra 0.15 mm covers a 0.1 mm map cell that straddles the land.
-            (self.tip_land_radius_mm + 0.15) * clearance.max_deg().to_radians().tan()
+            (self.tip_land_radius_mm + 0.15) * steep
+        } else if self.nozzle_opening_height(d) < d * steep {
+            // Just past the land the cone has barely opened, so it is tighter
+            // than a bead of the steepest measured side. The metal there is
+            // still the round orifice: the 10° right and the 30° back are the
+            // duct, millimetres further out. A 20° back slope leaves 0.10 mm
+            // of material at 0.37 mm, which this ring has to clear.
+            d * steep
         } else {
             d * clearance.tan_cap(dir_x, dir_y)
         };
         silhouette.max(cone)
+    }
+
+    /// Height the nozzle cone alone allows at `d`, before the body and the duct.
+    fn nozzle_opening_height(&self, d: f64) -> f64 {
+        let d = d.abs();
+        let tan = self.nozzle_cone_half_angle_deg.to_radians().tan();
+        if d <= self.tip_land_radius_mm {
+            COLLISION_TOLERANCE_MM
+        } else if tan > 0.0 {
+            ((d - self.tip_land_radius_mm) / tan).max(COLLISION_TOLERANCE_MM)
+        } else {
+            f64::INFINITY
+        }
     }
 
     /// Lower bound on the allowed height for every point at least `d` from the tip.
@@ -566,9 +587,16 @@ mod tests {
         // The tight right side does not pull the copied duct down.
         let right = env.max_material_height_toward(far, 0.0);
         assert!((right - env.max_material_height_at(far)).abs() < 1e-9);
-        // The orifice clears a bead of the steepest measured side.
+        // The orifice clears a bead of the steepest measured side, including
+        // the ring just past the land where the cone has barely opened.
+        // That ring is where a 20° back slope left 0.10 mm at 0.37 mm.
         let land = env.max_material_height_toward(-0.2, 0.0);
         assert!(land > COLLISION_TOLERANCE_MM);
+        let ring = env.directional_material_limit(0.37, 1.0, 0.0);
+        assert!(
+            ring > 0.12,
+            "the round orifice at 0.37 mm toward +X allows {ring}"
+        );
         assert!(env.collision_height_lower_bound(far) <= back + 1e-9);
         assert!((env.collision_search_radius_mm() - env.horizontal_reach_mm()).abs() < 1e-9);
     }

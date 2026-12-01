@@ -192,9 +192,10 @@ neighbouring bead of a legal slope is a few tenths of a millimetre proud a
 couple of millimetres out, which the nozzle cone already clears, and reading
 the slope from one 0.1 mm cell follows the bead ridge rather than the part.
 The part slope is read over a few millimetres, so a diagonal sample of a back
-slope stays a back slope. Inside the tip land the orifice is round. The 0.1 mm
-squish tolerance covers slopes up to about 12°, and the land therefore allows
-a bead of the steepest measured side. A symmetric printer's sweep is the old
+slope stays a back slope. Inside the tip land, and in the ring just past it where the nozzle cone has
+barely opened, the orifice is round. The 0.1 mm squish tolerance covers slopes
+up to about 12°, and that ring therefore allows a bead of the steepest measured
+side. A 20° back slope leaves about 0.10 mm of material 0.37 mm from the axis. A symmetric printer's sweep is the old
 radial silhouette, unchanged.
 
 ## Safety checks

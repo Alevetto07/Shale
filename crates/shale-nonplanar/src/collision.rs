@@ -1049,8 +1049,11 @@ G1 X90 Y128 Z5
         let mut beads = PrintedHeightMap::new([100.0, 100.0], PRINTED_MAP_CELL_MM, 400, 400);
         let tip = [120.0, 120.0];
         let z_tip = 10.0;
-        // The CI failure: a bead of a 12° slope, a couple of millimetres out.
+        // The first CI failure: a bead of a 12° slope, a couple of millimetres out.
         beads.raise(tip[0] - 2.48, tip[1], z_tip + 0.44);
+        // The second: 0.10 mm at 0.37 mm, just past the land, on the tight
+        // side of the map. The orifice there is still round.
+        beads.raise(tip[0] + 0.37, tip[1], z_tip + 0.10);
         assert!(
             !move_collides(envelope, &beads, tip[0], tip[1], z_tip, 10.0, true),
             "a 0.44 mm bead 2.48 mm out is inside the nozzle cone"
