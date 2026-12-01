@@ -27,6 +27,7 @@
 .studio-nav {
   display: flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: 2px;
   padding: 3px;
   border-radius: var(--radius-pill);
@@ -60,6 +61,8 @@
 }
 .studio-printer {
   max-width: 220px;
+  min-width: 0;
+  flex: 1 1 auto;
   min-height: 32px;
   padding: 0 var(--space-3);
   border-radius: var(--radius-pill);
@@ -76,6 +79,7 @@
 .studio-search {
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: var(--space-3);
   min-height: 32px;
   padding: 0 var(--space-3);
@@ -85,6 +89,7 @@
   color: var(--ink-3);
   font-family: var(--prose);
   font-size: var(--text-sm);
+  white-space: nowrap;
 }
 .studio-search kbd {
   font-family: var(--prose);
@@ -92,6 +97,7 @@
   color: var(--ink-2);
 }
 .menu-slice {
+  flex: 0 0 auto;
   min-height: 32px;
   padding-inline: var(--space-4);
   border-radius: var(--radius-pill);
@@ -330,6 +336,51 @@ label {
   top: var(--space-4);
   left: 50%;
   transform: translateX(-50%);
+}
+/* The feature key sits in the top-right. On a narrow plate the centred
+   tool cluster runs into it, so the tools keep to the left of that key. */
+@container plate (max-width: 1040px) {
+  .studio-float--tools {
+    left: var(--space-3);
+    right: calc(11.75rem + var(--space-4));
+    width: auto;
+    transform: none;
+    justify-content: flex-start;
+  }
+  .studio-float--tools button {
+    padding-inline: var(--space-2);
+  }
+  .legend {
+    min-width: 0;
+    width: 11.25rem;
+    max-width: min(11.25rem, calc(100% - var(--space-6)));
+  }
+  .legend-row span {
+    overflow: visible;
+    text-overflow: unset;
+    white-space: normal;
+  }
+}
+@container plate (max-width: 520px) {
+  .studio-float--tools {
+    top: auto;
+    bottom: 7.2rem;
+    left: var(--space-3);
+    right: var(--space-3);
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .legend {
+    top: var(--space-3);
+    width: min(14rem, calc(100% - var(--space-6)));
+    max-width: min(14rem, calc(100% - var(--space-6)));
+  }
+  .legend-row span {
+    overflow: visible;
+    text-overflow: unset;
+    white-space: normal;
+  }
 }
 .studio-float--layers {
   left: var(--space-4);

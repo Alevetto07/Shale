@@ -147,31 +147,79 @@
 }
 
 .ui-switch {
-  width: 36px;
-  height: 20px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
-  background: var(--surface-inset);
+  --switch-track: 36px;
+  --switch-height: 20px;
+  --switch-border: 1px;
+  --switch-inset: 2px;
+  --switch-knob: 14px;
   position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  box-sizing: border-box;
+  width: var(--switch-track);
+  height: var(--switch-height);
+  margin: 0;
+  padding: 0;
+  border: var(--switch-border) solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface-inset);
+  color: inherit;
+  cursor: pointer;
+  vertical-align: middle;
+  overflow: hidden;
   transition: var(--transition-interactive);
 }
 .ui-switch[data-state="checked"] {
   background: var(--accent-soft);
   border-color: var(--accent-muted);
 }
+.ui-switch:focus {
+  outline: none;
+}
+.ui-switch:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+.ui-switch:disabled,
+.ui-switch[data-disabled] {
+  cursor: not-allowed;
+  opacity: 1;
+  background: var(--surface-inset);
+  border-color: var(--line);
+}
+.ui-switch:disabled[data-state="checked"],
+.ui-switch[data-disabled][data-state="checked"] {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface-inset));
+  border-color: var(--line);
+}
 .ui-switch__thumb {
+  position: absolute;
+  top: var(--switch-inset);
+  left: var(--switch-inset);
   display: block;
-  width: 14px;
-  height: 14px;
+  width: var(--switch-knob);
+  height: var(--switch-knob);
   border-radius: 50%;
   background: var(--ink-2);
-  transition: transform var(--duration-mid) var(--ease-out);
-  transform: translateX(2px);
-  will-change: transform;
+  pointer-events: none;
+  transform: translateX(0);
+  transition: transform var(--duration-mid) var(--ease-out), background-color var(--duration-fast) var(--ease-out);
 }
 .ui-switch[data-state="checked"] .ui-switch__thumb {
-  transform: translateX(18px);
+  /* Content box minus the two insets and the knob. The knob stays inside the track. */
+  transform: translateX(
+    calc(var(--switch-track) - (2 * var(--switch-border)) - (2 * var(--switch-inset)) - var(--switch-knob))
+  );
   background: var(--accent);
+}
+.ui-switch:disabled .ui-switch__thumb,
+.ui-switch[data-disabled] .ui-switch__thumb {
+  background: var(--ink-3);
+}
+.ui-switch:disabled[data-state="checked"] .ui-switch__thumb,
+.ui-switch[data-disabled][data-state="checked"] .ui-switch__thumb {
+  background: color-mix(in srgb, var(--accent) 42%, var(--ink-3));
 }
 
 .ui-slider {
@@ -969,12 +1017,21 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+  width: 100%;
+  min-width: 0;
   min-height: 32px;
   font-family: var(--prose);
   font-size: var(--text-sm);
   color: var(--ink-2);
   letter-spacing: 0;
   text-transform: none;
+}
+.ui-switch-row > span {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ui-switch-row[data-disabled="1"] {
+  color: var(--ink-3);
 }
 
 .ui-slider__mark {
@@ -1399,16 +1456,83 @@ button.model.selected {
 }
 
 .cloud-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   padding: var(--space-4);
   background: var(--panel-raised);
-}
-.cloud-kicker {
-  margin: 0 0 var(--space-3);
   font-family: var(--prose);
   font-size: var(--text-sm);
+  color: var(--ink);
+  letter-spacing: 0;
+}
+.cloud-panel > * {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.cloud-kicker {
+  margin: 0;
+  font-family: var(--prose);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--ink-3);
+}
+.cloud-status {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.cloud-status .cloud-line,
+.cloud-status .cloud-host {
+  margin: 0;
+}
+.cloud-panel .cloud-line,
+.cloud-panel .cloud-host,
+.cloud-panel .cloud-name,
+.cloud-panel .cloud-model,
+.cloud-panel .cloud-state,
+.cloud-panel .cloud-note,
+.cloud-panel .cloud-sent,
+.cloud-panel .cloud-empty,
+.cloud-panel legend {
+  font-family: var(--prose);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.cloud-panel .cloud-line {
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+.cloud-panel .cloud-host,
+.cloud-panel .cloud-model,
+.cloud-panel .cloud-state {
+  font-size: var(--text-xs);
+}
+.cloud-panel .send-options {
+  margin-top: var(--space-2);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+  gap: var(--space-2);
+}
+.cloud-panel .cloud-devices {
+  min-width: 0;
+}
+.cloud-device {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  min-width: 0;
+}
+.cloud-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cloud-empty {
   margin: 0;
