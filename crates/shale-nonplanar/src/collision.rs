@@ -343,36 +343,10 @@ impl PrintedHeightMap {
                                 }
                                 let d = d_sq.sqrt();
                                 let height = z - z_tip;
-                                // A symmetric head returns the radial silhouette.
-                                // On the P2S the measured cone only raises that
-                                // silhouette, so a sample it already clears is
-                                // not a strike and does not need a slope. The
-                                // slope is read over a few millimetres: one
-                                // 0.1 mm cell is the bead ridge, which points
-                                // sideways and would select the tight side.
-                                let limit = if envelope.collision_is_directional() {
-                                    let silhouette = envelope.max_material_height_at(d);
-                                    if height <= silhouette {
-                                        silhouette
-                                    } else {
-                                        let (gx, gy) = surface_slope(
-                                            &self.z,
-                                            self.width,
-                                            self.height,
-                                            cx,
-                                            cy,
-                                            self.step,
-                                        );
-                                        let (dx, dy) = if gx.abs() + gy.abs() < 1e-4 {
-                                            (-ddx, -ddy)
-                                        } else {
-                                            (gx, gy)
-                                        };
-                                        envelope.directional_material_limit(d, dx, dy)
-                                    }
-                                } else {
-                                    envelope.max_material_height_at(d)
-                                };
+                                // Symmetric heads return the radial silhouette.
+                                // The P2S cone of the steepest measured side
+                                // only raises that silhouette.
+                                let limit = envelope.directional_material_limit(d);
                                 if height > limit {
                                     let excess = height - limit;
                                     if best.is_none_or(|b| excess > b.0) {
@@ -387,61 +361,6 @@ impl PrintedHeightMap {
         }
         best.map(|(_, height, d)| (height, d))
     }
-}
-
-/// Rise per run of the printed part at one cell.
-///
-/// A single 0.1 mm cell follows the bead ridge, which is sideways to the
-/// slope and would pick the tight side of an asymmetric head. A few
-/// millimetres follows the part. Empty neighbours are ignored, and a shorter
-/// baseline is used when the long one has not been printed yet.
-fn surface_slope(
-    z: &[f64],
-    width: usize,
-    height: usize,
-    ix: usize,
-    iy: usize,
-    step: f64,
-) -> (f64, f64) {
-    for &reach in &[4.0_f64, 1.0] {
-        let cells = ((reach / step).round() as isize).max(1);
-        let slope = slope_over(z, width, height, ix, iy, cells, step);
-        if slope.0.abs() + slope.1.abs() > 1e-3 {
-            return slope;
-        }
-    }
-    slope_over(z, width, height, ix, iy, 1, step)
-}
-
-fn slope_over(
-    z: &[f64],
-    width: usize,
-    height: usize,
-    ix: usize,
-    iy: usize,
-    cells: isize,
-    step: f64,
-) -> (f64, f64) {
-    let here = z[iy * width + ix];
-    let sample = |dx: isize, dy: isize| -> Option<f64> {
-        let x = ix as isize + dx;
-        let y = iy as isize + dy;
-        if x < 0 || y < 0 || x >= width as isize || y >= height as isize {
-            return None;
-        }
-        let value = z[y as usize * width + x as usize];
-        (value > 0.0).then_some(value)
-    };
-    let run = step * cells as f64;
-    let component = |dx: isize, dy: isize| -> f64 {
-        match (sample(dx, dy), sample(-dx, -dy)) {
-            (Some(a), Some(b)) => (a - b) / (2.0 * run),
-            (Some(a), None) => (a - here) / run,
-            (None, Some(b)) => (here - b) / run,
-            (None, None) => 0.0,
-        }
-    };
-    (component(cells, 0), component(0, cells))
 }
 
 /// Distance from `p` to the closed interval `[lo, hi]`.
@@ -1091,6 +1010,23 @@ G1 X90 Y128 Z5
         assert!(
             !move_collides(envelope, &plane, tip[0], tip[1], z_tip, 10.0, true),
             "a 20° rise toward +Y is inside the 30° back clearance"
+        );
+
+        // The third CI failure: the nozzle is beside the part, and the ramp
+        // stands 7.01 mm above the tip at 31.94 mm, a hundredth over the
+        // copied duct. The 30° cone clears it. Material above that cone does not.
+        let nozzle = [120.0, 110.0];
+        let mut duct = PrintedHeightMap::new([70.0, 90.0], PRINTED_MAP_CELL_MM, 600, 300);
+        let shelf_x = nozzle[0] - 31.94;
+        duct.raise(shelf_x, nozzle[1], z_tip + 7.01);
+        assert!(
+            !move_collides(envelope, &duct, nozzle[0], nozzle[1], z_tip, 10.0, true),
+            "the copied duct must not veto a back slope seen from beside the part"
+        );
+        duct.raise(shelf_x, nozzle[1], z_tip + 20.0);
+        assert!(
+            move_collides(envelope, &duct, nozzle[0], nozzle[1], z_tip, 10.0, false),
+            "material above the 30° cone still strikes"
         );
 
         // The same head still hits a column the silhouette cannot clear.

@@ -12,7 +12,7 @@ flattening entirely (not recommended for production prints).
 10° right (+X), 18° front/door (−Y) and 30° back (+Y). The radial body, sock
 and duct numbers are a copy of the P1S and are listed in `needs_measurement`;
 the slope limiter follows the four measured angles. The collision sweep keeps
-the radial copy as a floor and raises it with the measured cone, so the copied
-duct does not veto the 30° back. The
+the radial copy as a floor and raises it with the cone of the steepest measured
+side, so the copied duct does not veto the 30° back. The
 interpolation is a quarter-ellipse in tan-space, documented in
 `src/clearance.rs`.

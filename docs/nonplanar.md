@@ -185,18 +185,18 @@ It is not saved on the project, so it is not applied twice the next time the
 file is opened.
 
 The collision sweep on the P2S keeps the radial silhouette as a floor and
-raises it with the measured cone. The copied duct would have vetoed the
-measured 30° back (a 32 mm duct at 7 mm up is about 12°), so on that side the
-cone stands above the copy. The cone does not tighten the nozzle. A
-neighbouring bead of a legal slope is a few tenths of a millimetre proud a
-couple of millimetres out, which the nozzle cone already clears, and reading
-the slope from one 0.1 mm cell follows the bead ridge rather than the part.
-The part slope is read over a few millimetres, so a diagonal sample of a back
-slope stays a back slope. Inside the tip land, and in the ring just past it where the nozzle cone has
-barely opened, the orifice is round. The 0.1 mm squish tolerance covers slopes
-up to about 12°, and that ring therefore allows a bead of the steepest measured
-side. A 20° back slope leaves about 0.10 mm of material 0.37 mm from the axis. A symmetric printer's sweep is the old
-radial silhouette, unchanged.
+raises it with the cone of the steepest measured side. The copied duct would
+have vetoed the measured 30° back (a 32 mm duct at 7 mm up is about 12°): a
+nozzle printing beside the part sees that slope standing 7.01 mm above the tip
+at 31.94 mm. The raise uses the steepest side in every direction. A diagonal
+sample of a back slope, and the same slope seen from beside the part, stays
+under the 30° cone. The bead ridge and the edge of the printed map point
+sideways, and classifying those samples as the tight right side left the duct
+in place. Each side's own angle is still the slope limit, checked per segment.
+The cone does not pull the floor down, so a bead the nozzle already clears is
+not a strike, including the ring just past the tip land where a 20° slope
+leaves about 0.10 mm of material 0.37 mm from the axis. A symmetric printer's
+sweep is the old radial silhouette, unchanged.
 
 ## Safety checks
 

@@ -2,7 +2,7 @@
   "printer_id": "bambu_lab_p2s",
   "calibrated": true,
   "calibration_tier": "directional-clearance",
-  "note": "P2S nozzle clearance measured on the machine (Alessio): 15° left (-X), 10° right (+X), 18° front/door (-Y), 30° back (+Y). Bed axes are Bambu's: origin at the front-left corner, +X to the right, +Y away from the door. The radial body, sock and duct figures are a conservative copy of the P1S envelope until those parts are measured. The slope limiter uses the four measured angles. The collision sweep keeps the radial copy as a floor and raises it with the measured cone, so the copied duct does not veto the 30° back and the cone does not flag a bead the nozzle already clears.",
+  "note": "P2S nozzle clearance measured on the machine (Alessio): 15° left (-X), 10° right (+X), 18° front/door (-Y), 30° back (+Y). Bed axes are Bambu's: origin at the front-left corner, +X to the right, +Y away from the door. The radial body, sock and duct figures are a conservative copy of the P1S envelope until those parts are measured. The slope limiter uses the four measured angles. The collision sweep keeps the radial copy as a floor and raises it with the cone of the steepest measured side, so the copied duct does not veto the 30° back and the cone does not flag a bead the nozzle already clears.",
   "needs_measurement": ["duct_x_offset_mm", "sock_outer_radius_mm", "body_radius_mm", "nozzle_height_mm"],
   "sources": [
     "BambuStudio P2S 0.4 nozzle profile (printable_area 0x0 to 256x256, printable_height 256 mm, printer_model Bambu Lab P2S)",
