@@ -12,7 +12,7 @@
  *   node scripts/layout-audit.mjs --url http://127.0.0.1:1420
  *   node scripts/layout-audit.mjs --shots ../../docs/screens/layout
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -22,6 +22,10 @@ import { createRequire } from "node:module";
 const desktop = path.dirname(fileURLToPath(import.meta.url + "/.."));
 const require = createRequire(path.join(desktop, "package.json"));
 const { chromium } = require("playwright");
+
+const AUDIT_BUDGET_MS = 12 * 60 * 1000;
+const ACTION_TIMEOUT_MS = 20_000;
+const NAV_TIMEOUT_MS = 20_000;
 
 const THEMES = ["deep-field", "saturn", "nebula", "lunar"];
 const VIEWPORTS = [
@@ -69,36 +73,75 @@ async function buildMock() {
     const child = spawn("npm", ["run", "build"], {
       cwd: desktop,
       env: { ...process.env, VITE_SHALE_MOCK: "1" },
-      stdio: "inherit",
+      // Ignore stdin so npm cannot sit on an open CI pipe.
+      stdio: ["ignore", "inherit", "inherit"],
       shell: process.platform === "win32",
     });
+    child.on("error", reject);
     child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`mock build exited ${code}`))));
   });
 }
 
+function killTree(child, signal) {
+  if (!child?.pid || child.exitCode != null) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    return;
+  }
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {
+      // already gone
+    }
+  }
+}
+
+async function stopServer(child) {
+  if (!child || child.exitCode != null) return;
+  const exited = new Promise((resolve) => {
+    if (child.exitCode != null) resolve();
+    else child.once("exit", () => resolve());
+  });
+  killTree(child, "SIGTERM");
+  const finished = await Promise.race([
+    exited.then(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), 3000)),
+  ]);
+  if (!finished && child.exitCode == null) killTree(child, "SIGKILL");
+  child.unref();
+}
+
 async function previewServer() {
   const port = await freePort();
+  const viteJs = path.join(desktop, "node_modules", "vite", "bin", "vite.js");
+  // Launch vite itself, in its own process group, so the audit can kill it.
+  // Spawning npx left vite reparented and holding the stdio pipe, and Node
+  // then waited forever after the checks had already passed.
   const child = spawn(
-    "npx",
-    ["vite", "preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+    process.execPath,
+    [viteJs, "preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
     {
       cwd: desktop,
-      env: { ...process.env, VITE_SHALE_MOCK: "1" },
-      stdio: "pipe",
-      shell: process.platform === "win32",
+      env: { ...process.env, VITE_SHALE_MOCK: "1", CI: "1" },
+      stdio: ["ignore", "inherit", "inherit"],
+      detached: process.platform !== "win32",
+      windowsHide: true,
     },
   );
   const base = `http://127.0.0.1:${port}`;
-  for (let attempt = 0; attempt < 60; attempt += 1) {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
     try {
-      const response = await fetch(base);
+      const response = await fetch(base, { signal: AbortSignal.timeout(2000) });
       if (response.ok) return { child, base };
     } catch {
-      // still starting
+      if (child.exitCode != null) break;
     }
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 250));
   }
-  child.kill();
+  await stopServer(child);
   throw new Error("vite preview did not start");
 }
 
@@ -320,25 +363,39 @@ async function main() {
   const givenUrl = arg("--url", "");
   let child = null;
   let base = givenUrl;
-  if (!base) {
-    await buildMock();
-    const preview = await previewServer();
-    child = preview.child;
-    base = preview.base;
-  }
-  if (shotsDir) await mkdir(shotsDir, { recursive: true });
-
-  const browser = await chromium.launch({
-    args: ["--use-angle=swiftshader-webgl", "--enable-webgl", "--ignore-gpu-blocklist"],
-  });
+  const budget = setTimeout(() => {
+    console.error(`layout audit exceeded ${AUDIT_BUDGET_MS}ms`);
+    if (child) killTree(child, "SIGKILL");
+    process.exit(1);
+  }, AUDIT_BUDGET_MS);
+  const onSignal = () => {
+    if (child) killTree(child, "SIGKILL");
+    process.exit(1);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  let browser = null;
   const found = [];
 
   try {
+    if (!base) {
+      await buildMock();
+      const preview = await previewServer();
+      child = preview.child;
+      base = preview.base;
+    }
+    if (shotsDir) await mkdir(shotsDir, { recursive: true });
+    browser = await chromium.launch({
+      timeout: 30_000,
+      args: ["--use-angle=swiftshader-webgl", "--enable-webgl", "--ignore-gpu-blocklist"],
+    });
     for (const viewport of viewports) {
       const context = await browser.newContext({
         viewport: { width: viewport.width, height: viewport.height },
         deviceScaleFactor: viewport.dpr,
       });
+      context.setDefaultTimeout(ACTION_TIMEOUT_MS);
+      context.setDefaultNavigationTimeout(NAV_TIMEOUT_MS);
       const page = await context.newPage();
       for (const theme of themes) {
         for (const screen of SCREENS) {
@@ -504,10 +561,9 @@ async function main() {
       await context.close();
     }
   } finally {
-    await browser.close();
-    if (child) {
-      child.kill("SIGTERM");
-    }
+    clearTimeout(budget);
+    if (browser) await browser.close();
+    if (child) await stopServer(child);
   }
 
   const summary = {
