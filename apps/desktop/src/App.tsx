@@ -47,6 +47,9 @@ import { Frame } from "./theme";
 import { MenuBar } from "./MenuBar";
 import { Dialog } from "./ui/dialog";
 import { SliceDock } from "./ui/slice-dock";
+import { DistortionWave } from "./ui/distortion-wave";
+import { readDistortionWaves, writeDistortionWaves } from "./ui/distortion-preferences";
+import { WAVE_MAX_MS } from "./ui/distortion-timing";
 import { applyUiStyle, readUiStyle, writeUiStyle, type UiStyleId } from "./ui-styles";
 import {
   nonplanarFromSliceSettings,
@@ -303,6 +306,39 @@ export function App() {
   const [cameraPreset, setCameraPreset] = useState<"iso" | "top" | "front">("iso");
   const [cameraToken, setCameraToken] = useState(0);
   const [uiStyle, setUiStyle] = useState<UiStyleId>(() => readUiStyle());
+  const [distortionWaves, setDistortionWavesState] = useState(() => readDistortionWaves());
+  const setDistortionWaves = (on: boolean) => {
+    setDistortionWavesState(on);
+    writeDistortionWaves(on);
+  };
+  const [sliceWave, setSliceWave] = useState(0);
+  const [orientWave, setOrientWave] = useState(0);
+  const [supportWave, setSupportWave] = useState(0);
+  const [importWave, setImportWave] = useState(0);
+  const orientPending = useRef<{ id: number; transform: Transform } | null>(null);
+  const supportPending = useRef<SupportView | null>(null);
+  const importPending = useRef<{ models: ModelView[]; selectedId: number } | null>(null);
+  useEffect(() => {
+    if (distortionWaves) return;
+    const orient = orientPending.current;
+    if (orient) {
+      orientPending.current = null;
+      setModels((current) =>
+        current.map((model) => (model.id === orient.id ? { ...model, transform: orient.transform } : model)),
+      );
+    }
+    const supportPlan = supportPending.current;
+    if (supportPlan) {
+      supportPending.current = null;
+      setSupport(supportPlan);
+    }
+    const imported = importPending.current;
+    if (imported) {
+      importPending.current = null;
+      setModels(imported.models);
+      setSelectedId(imported.selectedId);
+    }
+  }, [distortionWaves]);
   const [setupWizardOpen, setSetupWizardOpen] = useState(() => {
     if (import.meta.env.VITE_SHALE_MOCK === "1") {
       return new URLSearchParams(window.location.search).get("setup") === "1";
@@ -1308,7 +1344,6 @@ export function App() {
     try {
       const added = await api.importModel(picked, printerId || null, variant, quality, chord, turn);
       remember();
-      setModels(added);
       try {
         setPlates(await api.listPlates());
         setEmbedded(await api.importedSettings());
@@ -1317,7 +1352,6 @@ export function App() {
         // The models are on the plate even if the plate list did not refresh.
       }
       const last = added[added.length - 1];
-      setSelectedId(last.id);
       setPreview(false);
       setShowModel(true);
       const triangles = added.reduce((total, model) => total + model.triangles, 0);
@@ -1325,7 +1359,22 @@ export function App() {
         fraction: 1,
         message: added.length > 1 ? `${added.length} parts, ${triangles} triangles` : `${triangles} triangles`,
       });
-      setFrameToken((token) => token + 1);
+      const showImported = () => {
+        setModels(added);
+        setSelectedId(last.id);
+        setFrameToken((token) => token + 1);
+      };
+      if (!distortionWaves) {
+        showImported();
+      } else {
+        importPending.current = { models: added, selectedId: last.id };
+        setImportWave((token) => token + 1);
+        window.setTimeout(() => {
+          if (importPending.current?.models !== added) return;
+          importPending.current = null;
+          showImported();
+        }, WAVE_MAX_MS + 400);
+      }
     } catch (err) {
       const message = messageOf(err);
       // Only a deliberate cancel stays quiet; any other failure is shown.
@@ -1495,10 +1544,33 @@ export function App() {
   /** Stand the part on whichever face needs the least support. */
   async function autoOrient() {
     if (!selected) return;
+    const id = selected.id;
     try {
-      const transform = await api.autoOrient(selected.id);
+      const transform = await api.autoOrient(id);
+      if (
+        !transform ||
+        !Array.isArray(transform.translation) ||
+        !Array.isArray(transform.rotation_deg) ||
+        !Array.isArray(transform.scale)
+      ) {
+        setError("Auto orient did not return a placement.");
+        return;
+      }
       remember();
-      setModels((current) => current.map((model) => (model.id === selected.id ? { ...model, transform } : model)));
+      const apply = () => {
+        setModels((current) => current.map((model) => (model.id === id ? { ...model, transform } : model)));
+      };
+      if (!distortionWaves) {
+        apply();
+        return;
+      }
+      orientPending.current = { id, transform };
+      setOrientWave((token) => token + 1);
+      window.setTimeout(() => {
+        if (orientPending.current?.id !== id || orientPending.current.transform !== transform) return;
+        orientPending.current = null;
+        apply();
+      }, WAVE_MAX_MS + 400);
     } catch (err) {
       setError(messageOf(err));
     }
@@ -1820,6 +1892,7 @@ export function App() {
         setFrameToken((token) => token + 1);
       }
       setProgress({ fraction: 1, message: `${summary.layer_count} layers` });
+      if (!quiet) setSliceWave((token) => token + 1);
     } catch (err) {
       if (!quiet) setError(messageOf(err));
       setProgress(null);
@@ -2349,7 +2422,18 @@ export function App() {
     setError(null);
     setSupportBusy(true);
     try {
-      setSupport(await api.proposeSupports(selectedId, supportAngle, bridgeMm));
+      const plan = await api.proposeSupports(selectedId, supportAngle, bridgeMm);
+      if (!distortionWaves) {
+        setSupport(plan);
+      } else {
+        supportPending.current = plan;
+        setSupportWave((token) => token + 1);
+        window.setTimeout(() => {
+          if (supportPending.current !== plan) return;
+          supportPending.current = null;
+          setSupport(plan);
+        }, WAVE_MAX_MS + 400);
+      }
     } catch (err) {
       setError(messageOf(err));
     } finally {
@@ -3149,6 +3233,8 @@ export function App() {
           screen={screen}
           projectName={projectName}
           busy={busy}
+          sliceWave={sliceWave}
+          distortionWaves={distortionWaves}
           sliced={layerCount > 0}
           hasModels={models.length > 0}
           hasSelection={selectedId !== null}
@@ -3373,6 +3459,8 @@ export function App() {
             onQuit={() => void quit()}
             uiStyle={uiStyle}
             onUiStyle={chooseUiStyle}
+            distortionWaves={distortionWaves}
+            onDistortionWaves={setDistortionWaves}
             onRerunSetup={() => setSetupWizardOpen(true)}
             recents={recents.all}
             onOpenRecent={(path) => void openProject(path)}
@@ -3406,6 +3494,7 @@ export function App() {
           engineReady={enginePath.length > 0}
           gcodeReady={layerCount > 0}
           plate={docTabs.find((tab) => tab.id === activeTab)?.name ?? "plate"}
+          distortionWaves={distortionWaves}
         />
         </Suspense>
       ) : (
@@ -3460,6 +3549,21 @@ export function App() {
             onIgnore={setIgnoreEmbedded}
           />
 
+          <DistortionWave
+            trigger={importWave}
+            axis="auto"
+            tint="neutral"
+            enabled={distortionWaves}
+            target="import"
+            onCrest={() => {
+              const pending = importPending.current;
+              if (!pending) return;
+              importPending.current = null;
+              setModels(pending.models);
+              setSelectedId(pending.selectedId);
+              setFrameToken((token) => token + 1);
+            }}
+          >
           <Frame title="Objects">
             {models.length === 0 ? (
               <p className="hint">Nothing on this plate yet. Import a model and it is listed here.</p>
@@ -3495,6 +3599,7 @@ export function App() {
               </ul>
             )}
           </Frame>
+          </DistortionWave>
 
           <Frame title="Paint support">
             {paintTarget === null ? (
@@ -3842,6 +3947,19 @@ export function App() {
             </p>
           </Frame>
 
+          <DistortionWave
+            trigger={supportWave}
+            axis="auto"
+            tint="neutral"
+            enabled={distortionWaves}
+            target="supports"
+            onCrest={() => {
+              const plan = supportPending.current;
+              if (!plan) return;
+              supportPending.current = null;
+              setSupport(plan);
+            }}
+          >
           <Frame title="Supports">
             <label>
               angle
@@ -3876,6 +3994,7 @@ export function App() {
               grey columns are support meshes. wire boxes block bridges and cosmetic slopes. the engine is not modified.
             </p>
           </Frame>
+          </DistortionWave>
 
           <Frame title="Instructions">
             <label>
@@ -3968,6 +4087,21 @@ export function App() {
             <p className="hint">Marlin gets M600 / M0. RepRap pauses with M226. Klipper uses PAUSE, or M600 for a filament change.</p>
           </Frame>
 
+          <DistortionWave
+            trigger={orientWave}
+            axis="auto"
+            tint="neutral"
+            enabled={distortionWaves}
+            target="orient"
+            onCrest={() => {
+              const pending = orientPending.current;
+              if (!pending) return;
+              orientPending.current = null;
+              setModels((current) =>
+                current.map((model) => (model.id === pending.id ? { ...model, transform: pending.transform } : model)),
+              );
+            }}
+          >
           <Frame title="Model">
             {models.length === 0 && <p className="hint">Import an STL or a simple 3MF. It is centred on the bed.</p>}
             <ul className="models">
@@ -4260,6 +4394,7 @@ export function App() {
             )}
             <p className="hint">xyz is the part centre.  keys  1 move  2 rotate  3 scale  f frame</p>
           </Frame>
+          </DistortionWave>
 
           </>)}
 
@@ -4452,6 +4587,8 @@ export function App() {
             stage={busy && progress ? sliceStage(progress.message) : null}
             fraction={busy && progress ? progress.fraction : null}
             disabled={busy || models.length === 0}
+            completeToken={sliceWave}
+            effects={distortionWaves}
             onSlice={() => void slice()}
             time={layerCount > 0 && printSeconds != null ? clockTime(printSeconds) : null}
             filament={layerCount > 0 && filamentMetres != null ? `${filamentMetres.toFixed(1)} m` : null}

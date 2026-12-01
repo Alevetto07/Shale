@@ -28,8 +28,8 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   {
     id: "appearance",
     label: "Appearance",
-    description: "Interface style and live plate previews.",
-    keywords: ["theme", "style", "andromeda", "saturn", "nebula", "lunar", "ui"],
+    description: "Interface style, plate previews, and motion.",
+    keywords: ["theme", "style", "andromeda", "saturn", "nebula", "lunar", "ui", "distortion", "wave", "motion", "animation"],
   },
   {
     id: "printers",

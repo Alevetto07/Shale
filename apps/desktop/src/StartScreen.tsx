@@ -35,6 +35,8 @@ export function StartScreen({
   onRerunSetup,
   uiStyle,
   onUiStyle,
+  distortionWaves = true,
+  onDistortionWaves,
   recents,
   onOpenRecent,
   onDropModel,
@@ -44,6 +46,8 @@ export function StartScreen({
   onPanel: (panel: StartPanel) => void;
   uiStyle: UiStyleId;
   onUiStyle: (id: UiStyleId) => void;
+  distortionWaves?: boolean;
+  onDistortionWaves?: (on: boolean) => void;
   canReturn: boolean;
   printers: PrinterInfo[];
   printerId: string;
@@ -157,6 +161,8 @@ export function StartScreen({
                 version={version}
                 printers={printers}
                 printerId={printerId}
+                distortionWaves={distortionWaves}
+                onDistortionWaves={onDistortionWaves}
                 enginePath={enginePath}
                 libDir={libDir}
                 backend={backend}
@@ -247,6 +253,8 @@ function SettingsOverlay(props: {
   backend: string;
   uiStyle: UiStyleId;
   onUiStyle: (id: UiStyleId) => void;
+  distortionWaves?: boolean;
+  onDistortionWaves?: (on: boolean) => void;
   onChoosePrinter: (id: string) => void;
   onEnginePath: (value: string) => void;
   onLibDir: (value: string) => void;
@@ -271,6 +279,8 @@ function SettingsOverlay(props: {
         backend={props.backend}
         uiStyle={props.uiStyle}
         onUiStyle={props.onUiStyle}
+        distortionWaves={props.distortionWaves}
+        onDistortionWaves={props.onDistortionWaves}
         onChoosePrinter={props.onChoosePrinter}
         onEnginePath={props.onEnginePath}
         onLibDir={props.onLibDir}

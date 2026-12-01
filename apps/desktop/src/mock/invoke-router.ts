@@ -219,6 +219,22 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown>):
         support: null,
         warnings: [],
       } as T;
+    case "auto_orient": {
+      const id = Number(args.id);
+      const current = models.find((model) => model.id === id);
+      const base = current?.transform ?? {
+        translation: [0, 0, 0] as [number, number, number],
+        rotation_deg: [0, 0, 0] as [number, number, number],
+        scale: [1, 1, 1] as [number, number, number],
+      };
+      const next = {
+        translation: [...base.translation] as [number, number, number],
+        rotation_deg: [90, base.rotation_deg[1], base.rotation_deg[2]] as [number, number, number],
+        scale: [...base.scale] as [number, number, number],
+      };
+      if (current) current.transform = next;
+      return next as T;
+    }
     default:
       return null as T;
   }

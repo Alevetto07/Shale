@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { CloudPanel } from "./CloudPanel";
 import * as api from "./api";
 import { Button, Dialog, Input, Select, Tooltip } from "./ui";
+import { DistortionWave, useCrestHold } from "./ui/distortion-wave";
 
 export interface Spool {
   /** 1-based bay, as the machine numbers them. */
@@ -37,6 +38,8 @@ export interface DevicePaneProps {
   gcodeReady: boolean;
   /** The name of the document on screen, so a queued job is called something. */
   plate: string;
+  /** Settings toggle for the distortion wave. On when omitted. */
+  distortionWaves?: boolean;
 }
 
 function clock(seconds: number | null): string {
@@ -67,6 +70,7 @@ export function DevicePane({
   engineReady,
   gcodeReady,
   plate,
+  distortionWaves = true,
 }: DevicePaneProps) {
   const [host, setHost] = useState(() => localStorage.getItem("shale.device.host") ?? "");
   const [serial, setSerial] = useState(() => localStorage.getItem("shale.device.serial") ?? "");
@@ -84,6 +88,14 @@ export function DevicePane({
   /// What the run is allowed to do. The rules are in `shale_core::queue` and
   /// the gate is in Rust; this is only what the pane was told last.
   const [queueRun, setQueueRun] = useState("idle");
+  const [sendWave, setSendWave] = useState(0);
+  const sendFace = { sending, note: note ?? "" };
+  const sendHold = useCrestHold(
+    sendFace,
+    `${sendFace.sending ? 1 : 0}|${sendFace.note}`,
+    distortionWaves ? sendWave : 0,
+    distortionWaves,
+  );
 
   useEffect(() => {
     localStorage.setItem("shale.device.host", host);
@@ -263,6 +275,7 @@ export function DevicePane({
     try {
       const sent = await api.hostSend(bedType);
       setNote(`sent ${Math.round(sent.bytes / 1024)} kB as ${sent.remote}`);
+      if (distortionWaves) setSendWave((token) => token + 1);
     } catch (err) {
       setNote(String(err));
     } finally {
@@ -431,6 +444,14 @@ export function DevicePane({
 
       <CloudPanel taskName={plate} />
 
+      <DistortionWave
+        trigger={sendHold.trigger}
+        axis="auto"
+        tint="send"
+        enabled={distortionWaves}
+        onCrest={sendHold.onCrest}
+        target="send"
+      >
       <section className="device-live">
         <div className="device-bar" aria-label="Print progress">
           <span style={{ width: `${Math.max(0, Math.min(100, statusOf?.percent ?? 0))}%` }} />
@@ -481,10 +502,10 @@ export function DevicePane({
           <Button
             type="button"
             variant="primary"
-            disabled={!connected || !gcodeReady || sending || printing}
+            disabled={!connected || !gcodeReady || sendHold.shown.sending || printing}
             onClick={ask}
           >
-            {sending ? "Sending…" : "Send and print"}
+            {sendHold.shown.sending ? "Sending…" : "Send and print"}
           </Button>
           <Button type="button" variant="secondary" size="sm" disabled={!connected || state !== "RUNNING"} onClick={() => control("pause")}>
             Pause
@@ -496,8 +517,9 @@ export function DevicePane({
             Stop
           </Button>
         </div>
-        {note ? <p className="device-note">{note}</p> : null}
+        {sendHold.shown.note ? <p className="device-note">{sendHold.shown.note}</p> : null}
       </section>
+      </DistortionWave>
 
       <section className="device-panel">
         <p className="device-label">Connection</p>

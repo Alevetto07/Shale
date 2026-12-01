@@ -12,6 +12,7 @@ import { UiStylePicker } from "./UiStylePicker";
 import type { UiStyleId } from "./ui-styles";
 import type { Pane } from "./Tabs";
 import { Button, Select, Sheet } from "./ui";
+import { DistortionWave, useCrestHold } from "./ui/distortion-wave";
 
 export interface MenuBarProps {
   screen: "start" | "slicer";
@@ -95,6 +96,10 @@ export interface MenuBarProps {
   pane: Pane;
   onPane: (pane: Pane) => void;
   onOpenPalette: () => void;
+  /** Bumps when a slice succeeds. The pill keeps its slicing label until the crest. */
+  sliceWave?: number;
+  /** Settings toggle for the distortion wave. On when omitted. */
+  distortionWaves?: boolean;
 }
 
 function Item({
@@ -120,6 +125,13 @@ function Item({
 }
 
 export function MenuBar(props: MenuBarProps) {
+  const sliceLabel = props.busy ? props.sliceStage || "Slicing layers" : "Slice";
+  const sliceHold = useCrestHold(
+    { label: sliceLabel, busy: props.busy },
+    `${props.busy ? 1 : 0}|${sliceLabel}|${props.hasModels ? 1 : 0}`,
+    props.sliceWave ?? 0,
+    props.distortionWaves !== false,
+  );
   const [settingsOpen, setSettingsOpen] = useState(props.demo === "presets");
 
   useEffect(() => {
@@ -237,16 +249,26 @@ export function MenuBar(props: MenuBarProps) {
         Search
         <kbd>Ctrl K</kbd>
       </button>
-      <Button
-        type="button"
-        variant="primary"
-        size="sm"
-        className="menu-slice"
-        disabled={props.busy || !props.hasModels}
-        onClick={props.onSlice}
+      <DistortionWave
+        trigger={sliceHold.trigger}
+        axis="x"
+        tint="success"
+        enabled={props.distortionWaves !== false}
+        onCrest={sliceHold.onCrest}
+        layout="hug"
+        target="slice-pill"
       >
-        {props.busy ? props.sliceStage || "Slicing layers" : "Slice"}
-      </Button>
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          className="menu-slice"
+          disabled={sliceHold.shown.busy || !props.hasModels}
+          onClick={props.onSlice}
+        >
+          {sliceHold.shown.label}
+        </Button>
+      </DistortionWave>
       <DropdownMenu.Root>
         <DropdownMenu.Trigger className="menu-title">Menu</DropdownMenu.Trigger>
         <DropdownMenu.Portal>

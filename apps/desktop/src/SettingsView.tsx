@@ -7,7 +7,8 @@ import { filterSections, SETTINGS_SECTIONS, type SettingsSectionId } from "./set
 import { resetSetupWizard } from "./setup-wizard";
 import { UiStylePicker } from "./UiStylePicker";
 import type { UiStyleId } from "./ui-styles";
-import { Button, Input, Select, Tabs, TabsContent, TabsList, TabsTrigger, TextField } from "./ui";
+import { Button, Input, Select, SwitchRow, Tabs, TabsContent, TabsList, TabsTrigger, TextField } from "./ui";
+import { DISTORTION_WAVE_HINT, DISTORTION_WAVE_LABEL } from "./ui/distortion-preferences";
 import { ActiveIndicator } from "./ui/active-indicator";
 import { EASE_OUT } from "./ui/motion";
 import { useReducedMotion } from "./ui/use-reduced-motion";
@@ -28,6 +29,8 @@ export function SettingsView({
   onBackend,
   onApplyEngine,
   onRerunSetup,
+  distortionWaves = true,
+  onDistortionWaves,
 }: {
   compact?: boolean;
   version: string;
@@ -44,6 +47,9 @@ export function SettingsView({
   onBackend: (value: string) => void;
   onApplyEngine: () => void;
   onRerunSetup?: () => void;
+  /** Glass wave on slice, send, and plate actions. On unless the caller says otherwise. */
+  distortionWaves?: boolean;
+  onDistortionWaves?: (on: boolean) => void;
 }) {
   const [section, setSection] = useState<SettingsSectionId>("general");
   const [query, setQuery] = useState("");
@@ -136,6 +142,10 @@ export function SettingsView({
             {active.id === "appearance" && (
               <div className="settings-group">
                 <UiStylePicker value={uiStyle} onChange={onUiStyle} />
+                <SwitchRow checked={distortionWaves} onChange={(next) => onDistortionWaves?.(next)}>
+                  {DISTORTION_WAVE_LABEL}
+                </SwitchRow>
+                <p className="hint">{DISTORTION_WAVE_HINT}</p>
               </div>
             )}
 
