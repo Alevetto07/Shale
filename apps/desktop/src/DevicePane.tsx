@@ -69,6 +69,12 @@ function fileKind(kind: string): string {
   return "File";
 }
 
+function disconnectedStatus(note: string | undefined): string {
+  const detail = note?.trim() ?? "";
+  if (!detail || /^not connected\.?$/i.test(detail)) return "No printer connected";
+  return `Not connected. ${detail}`;
+}
+
 function clock(seconds: number | null): string {
   if (seconds == null) return "—";
   const whole = Math.max(0, Math.round(seconds));
@@ -621,9 +627,7 @@ export function DevicePane({
             ? `${state.toLowerCase()} · ${statusOf?.percent ?? 0}%${
                 statusOf?.file ? ` · ${statusOf.file}` : ""
               }`
-            : statusOf?.note
-              ? `Not connected. ${statusOf.note}`
-              : "No printer connected"}
+            : disconnectedStatus(statusOf?.note)}
         </p>
         {statusOf?.note?.includes("certificate changed") ? (
           <div className="device-pin">

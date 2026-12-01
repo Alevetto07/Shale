@@ -44,6 +44,12 @@ jobs:
           npm run test:unit
           npm run build
 
+      - name: Layout audit
+        working-directory: apps/desktop
+        run: |
+          npx playwright install chromium
+          npm run test:layout
+
       - name: Printer resources
         run: ./scripts/fetch-resources.sh
 
@@ -110,6 +116,12 @@ jobs:
           npm ci
           npm run test:unit
           npm run build
+
+      - name: Layout audit
+        working-directory: apps/desktop
+        run: |
+          npx playwright install chromium
+          npm run test:layout
 
       - name: Printer resources
         shell: pwsh

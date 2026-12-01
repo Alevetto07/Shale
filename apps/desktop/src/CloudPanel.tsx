@@ -181,10 +181,12 @@ export function CloudPanel({
         <p className="cloud-line dim">reading the account…</p>
       ) : session.signedIn ? (
         <>
-          <p className="cloud-line">
-            signed in as <span className="ink">{session.account ?? "an account"}</span>
-          </p>
-          <p className="cloud-host dim">{session.host.replace(/^https?:\/\//, "")}</p>
+          <div className="cloud-status">
+            <p className="cloud-line">
+              signed in as <span className="ink">{session.account ?? "an account"}</span>
+            </p>
+            <p className="cloud-host dim">{session.host.replace(/^https?:\/\//, "")}</p>
+          </div>
 
           {rows === null ? (
             <p className="cloud-line dim">asking the cloud for the printers…</p>
