@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-pub use api::{CloudDevice, LoginAnswer};
+pub use api::{CloudDevice, CodeKind, LoginAnswer};
 pub use session::{SignIn, Tokens};
 
 /// A request on its way out, named so an error can say which call it was.
@@ -126,6 +126,10 @@ pub enum CloudError {
     Shape { call: String, message: String },
     /// No tokens, or the refresh token is gone too.
     SignedOut,
+    /// The saved session was refused. The tokens have been dropped; the next
+    /// step is a new sign-in, including the email code or authenticator when
+    /// Bambu asks for one.
+    NeedsSignIn,
     /// The store refused to keep or return a token.
     Store(String),
     /// The caller asked for something that is not possible yet.
@@ -158,6 +162,9 @@ impl std::fmt::Display for CloudError {
                 write!(f, "{call} answered something unexpected: {message}")
             }
             Self::SignedOut => f.write_str("not signed in to Bambu's cloud"),
+            Self::NeedsSignIn => f.write_str(
+                "The saved Bambu session is no longer accepted. Sign in again with your email and password. If Bambu asks for a code, enter the email verification code or the authenticator code.",
+            ),
             Self::Store(message) => write!(f, "the credential store refused: {message}"),
             Self::Refused(message) => f.write_str(message),
         }
@@ -196,6 +203,8 @@ const KEY_REFRESH: &str = "cloud.refresh";
 const KEY_EXPIRES: &str = "cloud.expires";
 const KEY_ACCOUNT: &str = "cloud.account";
 const KEY_HOST: &str = "cloud.host";
+/// `"0"` means the refresh call has been refused, or Bambu never issued one.
+const KEY_REFRESH_OK: &str = "cloud.refresh_ok";
 
 impl<T: Transport> Cloud<T> {
     pub fn new(host: &str, transport: Arc<T>, store: Arc<dyn SecretStore>) -> Self {
@@ -221,9 +230,14 @@ impl<T: Transport> Cloud<T> {
             .flatten()
             .and_then(|text| text.parse::<i64>().ok());
         self.account = self.store.get(KEY_ACCOUNT).ok().flatten();
+        let refresh_flag = self.store.get(KEY_REFRESH_OK).ok().flatten();
         self.tokens = match (access, refresh, expires) {
-            (Some(access), Some(refresh), Some(expires)) => {
-                Some(Tokens::new(&access, &refresh, expires))
+            (Some(access), Some(refresh), Some(expires)) if !access.is_empty() => {
+                let mut tokens = Tokens::new(&access, &refresh, normalise_deadline(expires));
+                if refresh_flag.as_deref() == Some("0") || refresh.is_empty() {
+                    tokens.refresh_usable = false;
+                }
+                Some(tokens)
             }
             _ => None,
         };
@@ -245,8 +259,15 @@ impl<T: Transport> Cloud<T> {
         expires_in: i64,
         account: &str,
     ) -> Result<(), CloudError> {
-        let expires_at = now_unix() + expires_in.max(60);
-        self.remember(Tokens::new(access, refresh, expires_at), account)
+        let usable = !refresh.is_empty();
+        let refresh = if usable { refresh } else { access };
+        let mut tokens = Tokens::new(
+            access,
+            refresh,
+            api::expiry_deadline(Some(expires_in), now_unix()),
+        );
+        tokens.refresh_usable = usable;
+        self.remember(tokens, account)
     }
 
     /// Exchange the ticket Bambu's login page sends to the localhost callback.
@@ -254,8 +275,8 @@ impl<T: Transport> Cloud<T> {
     /// never appear in the error.
     pub fn complete_web_ticket(&mut self, ticket: &str) -> Result<(), CloudError> {
         let response = self.exchange_ticket(ticket)?;
-        let (access, refresh, expires_in) =
-            api::tokens_from_ticket_body(&response.body).ok_or_else(|| CloudError::Shape {
+        let (access, refresh, expires_in) = api::tokens_from_ticket_body(&response.body)
+            .ok_or_else(|| CloudError::Shape {
                 call: "POST /v1/user-service/user/ticket".into(),
                 message: "the answer carried no tokens".into(),
             })?;
@@ -313,6 +334,12 @@ impl<T: Transport> Cloud<T> {
         self.store
             .set(KEY_ACCOUNT, account)
             .map_err(CloudError::Store)?;
+        self.store
+            .set(
+                KEY_REFRESH_OK,
+                if tokens.refresh_usable { "1" } else { "0" },
+            )
+            .map_err(CloudError::Store)?;
         self.account = Some(account.to_string());
         self.tokens = Some(tokens);
         self.store_host()?;
@@ -320,7 +347,13 @@ impl<T: Transport> Cloud<T> {
     }
 
     pub fn sign_out(&mut self) -> Result<(), CloudError> {
-        for key in [KEY_ACCESS, KEY_REFRESH, KEY_EXPIRES, KEY_ACCOUNT] {
+        for key in [
+            KEY_ACCESS,
+            KEY_REFRESH,
+            KEY_EXPIRES,
+            KEY_ACCOUNT,
+            KEY_REFRESH_OK,
+        ] {
             self.store.delete(key).map_err(CloudError::Store)?;
         }
         self.tokens = None;
@@ -328,42 +361,137 @@ impl<T: Transport> Cloud<T> {
         Ok(())
     }
 
-    /// The access token, for a call the window or a tool asked for. Refreshed
-    /// when it is about to expire. Callers must not log the string.
-    pub fn bearer(&mut self) -> Result<String, CloudError> {
-        self.access_token()
+    /// Drop the session even if the store refuses a key, so a refused refresh
+    /// cannot be retried on every click.
+    fn drop_session(&mut self) {
+        self.tokens = None;
+        self.account = None;
+        for key in [
+            KEY_ACCESS,
+            KEY_REFRESH,
+            KEY_EXPIRES,
+            KEY_ACCOUNT,
+            KEY_REFRESH_OK,
+        ] {
+            let _ = self.store.delete(key);
+        }
     }
 
-    /// The access token, refreshed if it is about to expire. Five minutes of
-    /// slack: a slice takes longer than the round trip, and a token that dies
-    /// mid-upload is a print that does not start.
-    fn access_token(&mut self) -> Result<String, CloudError> {
+    fn mark_refresh_unusable(&mut self) {
+        if let Some(tokens) = self.tokens.as_mut() {
+            tokens.refresh_usable = false;
+        }
+        let _ = self.store.set(KEY_REFRESH_OK, "0");
+    }
+
+    /// The access token, for a call the window or a tool asked for. A token
+    /// that still has time left is returned as it is. Callers must not log it.
+    pub fn bearer(&mut self) -> Result<String, CloudError> {
         let Some(tokens) = self.tokens.clone() else {
             return Err(CloudError::SignedOut);
         };
-        if tokens.expires_at - 300 > now_unix() {
+        if tokens.valid_for(300) || !tokens.refresh_usable {
             return Ok(tokens.access);
         }
-        let request = api::refresh(&tokens.refresh).into_request(&self.host, None);
+        match self.refresh_now(&tokens) {
+            Ok(()) => Ok(self
+                .tokens
+                .as_ref()
+                .map(|tokens| tokens.access.clone())
+                .unwrap_or_default()),
+            // The refresh endpoint answers 401 for tokens it will not renew.
+            // The access token may still be the long-lived one Bambu issued.
+            Err(CloudError::Status {
+                status: 401 | 404, ..
+            }) => {
+                self.mark_refresh_unusable();
+                Ok(tokens.access)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    /// One authenticated call. A live access token is sent as it is. A token
+    /// that is inside the five-minute slack is refreshed first, with Studio's
+    /// header. A refresh that comes back 401 is not retried: the access token
+    /// is tried once, and if that is refused too the session is cleared.
+    fn authed(&mut self, call: api::Call) -> Result<http::Response, CloudError> {
+        let Some(tokens) = self.tokens.clone() else {
+            return Err(CloudError::SignedOut);
+        };
+        let fresh = tokens.valid_for(300);
+        if fresh || !tokens.refresh_usable {
+            match self.send(call.clone().into_request(&self.host, Some(&tokens.access))) {
+                Ok(response) => return Ok(response),
+                Err(CloudError::Status { status: 401, .. }) if fresh && tokens.refresh_usable => {}
+                Err(CloudError::Status { status: 401, .. }) => {
+                    self.drop_session();
+                    return Err(CloudError::NeedsSignIn);
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        match self.refresh_now(&tokens) {
+            Ok(()) => {
+                let access = self
+                    .tokens
+                    .as_ref()
+                    .map(|tokens| tokens.access.clone())
+                    .unwrap_or_default();
+                match self.send(call.into_request(&self.host, Some(&access))) {
+                    Err(CloudError::Status { status: 401, .. }) => {
+                        self.drop_session();
+                        Err(CloudError::NeedsSignIn)
+                    }
+                    other => other,
+                }
+            }
+            Err(CloudError::Status {
+                status: 401 | 404, ..
+            }) => {
+                if fresh {
+                    self.drop_session();
+                    return Err(CloudError::NeedsSignIn);
+                }
+                self.mark_refresh_unusable();
+                match self.send(call.into_request(&self.host, Some(&tokens.access))) {
+                    Ok(response) => Ok(response),
+                    Err(CloudError::Status { status: 401, .. }) => {
+                        self.drop_session();
+                        Err(CloudError::NeedsSignIn)
+                    }
+                    Err(other) => Err(other),
+                }
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    fn refresh_now(&mut self, tokens: &Tokens) -> Result<(), CloudError> {
+        if !tokens.refresh_usable || tokens.refresh.is_empty() {
+            return Err(CloudError::Status {
+                call: "POST /v1/user-service/user/refreshtoken".into(),
+                status: 401,
+                message: "this sign-in has no refresh token".into(),
+            });
+        }
+        let request = api::refresh_request(&self.host, &tokens.access, &tokens.refresh);
         let answer = self.send(request)?;
         let parsed: LoginAnswer = parse(&answer, "POST /v1/user-service/user/refreshtoken")?;
-        let (access, refresh) = parsed.tokens().ok_or_else(|| CloudError::Shape {
+        let issued = parsed.session().ok_or_else(|| CloudError::Shape {
             call: "POST /v1/user-service/user/refreshtoken".into(),
             message: "the answer carried no tokens; signing in again is the only way forward"
                 .into(),
         })?;
-        let refreshed = Tokens::new(
-            access,
-            refresh,
-            now_unix() + parsed.expires_in.unwrap_or(86_400),
+        let mut refreshed = Tokens::new(
+            issued.access,
+            issued.refresh,
+            api::expiry_deadline(parsed.expires_in, now_unix()),
         );
+        refreshed.refresh_usable = issued.refresh_usable;
         let account = self.account.clone().unwrap_or_default();
         self.remember(refreshed, &account)?;
-        Ok(self
-            .tokens
-            .as_ref()
-            .map(|t| t.access.clone())
-            .unwrap_or_default())
+        Ok(())
     }
 
     fn send(&self, request: HttpRequest) -> Result<http::Response, CloudError> {
@@ -408,28 +536,32 @@ impl<T: Transport> Cloud<T> {
         email: &str,
         tfa_key: &str,
         code: &str,
+        kind: CodeKind,
     ) -> Result<SignIn, CloudError> {
-        let request = api::login_with_code(email, code, tfa_key).into_request(&self.host, None);
-        let answer = self.send(request)?;
-        let parsed: LoginAnswer = parse(&answer, "POST /v1/user-service/user/login (code)")?;
+        let call = match kind {
+            CodeKind::Email => api::login_with_code(email, code, tfa_key),
+            CodeKind::Authenticator => api::login_with_authenticator(email, code, tfa_key),
+        };
+        let name = call.name;
+        let answer = self.send(call.into_request(&self.host, None))?;
+        let parsed: LoginAnswer = parse(&answer, name)?;
         self.outcome(parsed, email)
     }
 
     fn outcome(&mut self, parsed: LoginAnswer, email: &str) -> Result<SignIn, CloudError> {
-        if parsed.wants_code() {
-            return Ok(SignIn::NeedsCode {
-                tfa_key: parsed.tfa_key.unwrap_or_default(),
-            });
+        if let Some((kind, tfa_key)) = parsed.code_request() {
+            return Ok(SignIn::NeedsCode { tfa_key, kind });
         }
-        let (access, refresh) = parsed.tokens().ok_or_else(|| CloudError::Shape {
+        let issued = parsed.session().ok_or_else(|| CloudError::Shape {
             call: "POST /v1/user-service/user/login".into(),
             message: "the answer carried neither tokens nor a code request".into(),
         })?;
-        let tokens = Tokens::new(
-            access,
-            refresh,
-            now_unix() + parsed.expires_in.unwrap_or(86_400),
+        let mut tokens = Tokens::new(
+            issued.access,
+            issued.refresh,
+            api::expiry_deadline(parsed.expires_in, now_unix()),
         );
+        tokens.refresh_usable = issued.refresh_usable;
         self.remember(tokens, email)?;
         Ok(SignIn::SignedIn)
     }
@@ -437,18 +569,14 @@ impl<T: Transport> Cloud<T> {
     // ------------------------------------------------------------ devices
 
     pub fn devices(&mut self) -> Result<Vec<CloudDevice>, CloudError> {
-        let token = self.access_token()?;
-        let request = api::devices().into_request(&self.host, Some(&token));
-        let answer = self.send(request)?;
+        let answer = self.authed(api::devices())?;
         let list: api::DeviceList = parse(&answer, "GET /v1/iot-service/api/user/bind")?;
         Ok(list.devices)
     }
 
     /// Recent tasks from `GET /v1/user-service/my/tasks`. Read only.
     pub fn tasks(&mut self) -> Result<Vec<api::CloudTask>, CloudError> {
-        let token = self.access_token()?;
-        let request = api::tasks().into_request(&self.host, Some(&token));
-        let answer = self.send(request)?;
+        let answer = self.authed(api::tasks())?;
         let list: api::TaskList = parse(&answer, "GET /v1/user-service/my/tasks")?;
         Ok(list.hits)
     }
@@ -510,10 +638,9 @@ impl<T: Transport> Cloud<T> {
         if file.is_empty() {
             return Err(CloudError::Refused("there is nothing to print".into()));
         }
-        let token = self.access_token()?;
-        let request = api::create_task_with(dev_id, task_name, file_name, file, extra)
-            .into_request(&self.host, Some(&token));
-        let answer = self.send(request)?;
+        let answer = self.authed(api::create_task_with(
+            dev_id, task_name, file_name, file, extra,
+        ))?;
         let created: api::TaskCreated = parse(&answer, "POST /v1/iot-service/api/user/task")?;
         created.id().ok_or_else(|| CloudError::Shape {
             call: "POST /v1/iot-service/api/user/task".into(),
@@ -560,6 +687,19 @@ impl<T: Transport> Cloud<T> {
                 .map_err(CloudError::Store)?;
         }
         Ok(())
+    }
+}
+
+/// A stored expiry that is not a unix time is a duration left by an older
+/// build (86400, not a date in 1970). Treat it as still running from this
+/// launch so a live access token is used instead of a refresh.
+fn normalise_deadline(raw: i64) -> i64 {
+    if raw >= 1_000_000_000 {
+        raw
+    } else if raw > 300 {
+        now_unix().saturating_add(raw)
+    } else {
+        raw
     }
 }
 
@@ -615,7 +755,9 @@ mod tests {
 
     #[test]
     fn a_body_that_contains_an_access_code_is_not_repeated() {
-        let text = redact(r#"{"dev_access_code":"ACCESS-CODE-SECRET","accessToken":"access-secret-token"}"#);
+        let text = redact(
+            r#"{"dev_access_code":"ACCESS-CODE-SECRET","accessToken":"access-secret-token"}"#,
+        );
         assert!(!text.contains("ACCESS-CODE-SECRET"), "{text}");
         assert!(!text.contains("access-secret-token"), "{text}");
     }

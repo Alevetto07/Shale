@@ -131,6 +131,10 @@ pub enum HostError {
     /// cannot fix this: a person has to decide whether the new one is expected.
     #[error("{note}")]
     Pin { note: String },
+    /// The printer refused the username or the access code. The same code will
+    /// be refused again, so the link stops instead of retrying every few seconds.
+    #[error("{0}")]
+    Auth(String),
 }
 
 type Result<T> = std::result::Result<T, HostError>;
@@ -434,12 +438,12 @@ impl Link {
 
     /// Start a background session that expects `pin` — the fingerprint accepted
     /// the last time this printer was reached. It reconnects on its own for as
-    /// long as the link is alive, except after a pin refusal, which is a
-    /// question for a person rather than a network blip.
+    /// long as the link is alive, except after a pin refusal or a refused
+    /// access code, which are questions for a person rather than a network blip.
     pub fn spawn_pinned(config: HostConfig, pin: Option<Pin>) -> Self {
         let trust = Trust::new(pin);
         let status = Arc::new(Mutex::new(Status {
-            note: "connecting".to_string(),
+            note: "Connecting to the printer…".to_string(),
             ..Status::default()
         }));
         let (tx, rx) = mpsc::channel::<String>();
@@ -460,9 +464,10 @@ impl Link {
                                     guard.connected = false;
                                     guard.note = err.to_string();
                                 }
-                                // A changed certificate is not a flaky socket:
+                                // A changed certificate, or an access code the
+                                // printer refused, is not a flaky socket:
                                 // retrying it forever would bury the question.
-                                if matches!(err, HostError::Pin { .. }) {
+                                if matches!(err, HostError::Pin { .. } | HostError::Auth(_)) {
                                     break;
                                 }
                                 if !alive.load(Ordering::Relaxed) {
@@ -551,12 +556,16 @@ fn session(
 
     {
         let mut guard = status.lock().unwrap();
-        guard.connected = true;
-        guard.note = String::new();
+        // Connected means the printer accepted the session. CONNACK is what
+        // says so; a bad access code is CONNACK return code 4 or 5.
+        guard.connected = false;
+        guard.note = "Connecting to the printer…".to_string();
         guard.fingerprint = trust.seen().map(|pin| hex(&pin)).unwrap_or_default();
     }
 
     let mut last_ping = Instant::now();
+    let started = Instant::now();
+    let mut accepted = false;
     while alive.load(Ordering::Relaxed) {
         while let Ok(text) = commands.try_recv() {
             let mut publish = Vec::new();
@@ -567,7 +576,15 @@ fn session(
 
         let got = wire.fill()?;
         while let Some(bytes) = wire.packet() {
-            handle_packet(&bytes, status);
+            handle_packet(&bytes, status)?;
+            if status.lock().unwrap().connected {
+                accepted = true;
+            }
+        }
+        if !accepted && started.elapsed() > Duration::from_secs(10) {
+            return Err(HostError::Bad(
+                "The printer did not accept the connection. Check the address, the serial and the access code, then try again.".into(),
+            ));
         }
         if !got {
             thread::sleep(Duration::from_millis(20));
@@ -581,38 +598,64 @@ fn session(
     Ok(())
 }
 
-fn handle_packet(bytes: &[u8], status: &Arc<Mutex<Status>>) {
+fn handle_packet(bytes: &[u8], status: &Arc<Mutex<Status>>) -> Result<()> {
     if bytes.is_empty() {
-        return;
+        return Ok(());
     }
     let kind = bytes[0] >> 4;
     let (len, header) = match remaining_length(bytes) {
         Some(pair) => pair,
-        None => return,
+        None => return Ok(()),
     };
     let payload = &bytes[header..(header + len).min(bytes.len())];
     match kind {
         3 => {
             // PUBLISH: topic, then the JSON.
             if payload.len() < 2 {
-                return;
+                return Ok(());
             }
             let topic_len = u16::from_be_bytes([payload[0], payload[1]]) as usize;
             if payload.len() < 2 + topic_len {
-                return;
+                return Ok(());
             }
             let body = &payload[2 + topic_len..];
             if let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) {
                 absorb(&value, status);
             }
+            Ok(())
         }
-        4
-            // CONNACK: byte 0 is the session flags, byte 1 the return code.
-            if payload.len() >= 2 && payload[1] != 0 => {
-                let mut guard = status.lock().unwrap();
-                guard.note = format!("the printer refused the connection (code {})", payload[1]);
-            }
-        _ => {}
+        // CONNACK is packet type 2 (0x20). Type 4 is PUBACK; treating that as
+        // the connection answer left a refused access code looking connected.
+        2 => connack(payload, status),
+        _ => Ok(()),
+    }
+}
+
+/// MQTT 3.1.1 CONNACK. Return code 0 is accepted. 4 is a bad username or
+/// password and 5 is not authorised: both mean the access code was refused.
+fn connack(payload: &[u8], status: &Arc<Mutex<Status>>) -> Result<()> {
+    if payload.len() < 2 {
+        return Err(HostError::Bad("the printer's answer was incomplete".into()));
+    }
+    let mut guard = status.lock().unwrap();
+    match payload[1] {
+        0 => {
+            guard.connected = true;
+            guard.note.clear();
+            Ok(())
+        }
+        4 | 5 => {
+            guard.connected = false;
+            let note = "The printer refused the access code. Check the code on the printer's screen, then connect again.";
+            guard.note = note.to_string();
+            Err(HostError::Auth(note.to_string()))
+        }
+        code => {
+            guard.connected = false;
+            let note = format!("the printer refused the connection (code {code})");
+            guard.note = note.clone();
+            Err(HostError::Bad(note))
+        }
     }
 }
 
@@ -1003,9 +1046,26 @@ mod tests {
         assert_eq!(header + len, bytes.len(), "the frame is complete");
 
         let status = Arc::new(Mutex::new(Status::default()));
-        handle_packet(&buffered, &status);
+        handle_packet(&buffered, &status).unwrap();
         assert_eq!(status.lock().unwrap().state, "RUNNING");
         assert!(status.lock().unwrap().hms.is_empty());
+    }
+
+    #[test]
+    fn a_connack_accepts_the_link_and_a_bad_access_code_does_not() {
+        let status = Arc::new(Mutex::new(Status::default()));
+        let refused = connack(&[0x00, 0x05], &status).unwrap_err();
+        assert!(matches!(refused, HostError::Auth(_)), "{refused}");
+        assert!(!status.lock().unwrap().connected);
+        assert!(status
+            .lock()
+            .unwrap()
+            .note
+            .contains("refused the access code"));
+
+        handle_packet(&[0x20, 0x02, 0x00, 0x00], &status).unwrap();
+        assert!(status.lock().unwrap().connected);
+        assert!(status.lock().unwrap().note.is_empty());
     }
 
     #[test]

@@ -12,14 +12,19 @@ pub struct Tokens {
     /// Unix seconds. Bambu's `expiresIn` is a duration, so the deadline is
     /// worked out once, at the moment the answer arrives.
     pub expires_at: i64,
+    /// False when Bambu did not issue a refresh token, or the refresh call
+    /// has already been refused. The access token is used on its own.
+    pub refresh_usable: bool,
 }
 
 impl Tokens {
     pub fn new(access: &str, refresh: &str, expires_at: i64) -> Self {
+        let refresh_usable = !refresh.is_empty();
         Self {
             access: access.to_string(),
             refresh: refresh.to_string(),
             expires_at,
+            refresh_usable,
         }
     }
 
@@ -33,8 +38,16 @@ impl std::fmt::Debug for Tokens {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Tokens")
             .field("access", &"set")
-            .field("refresh", &"set")
+            .field(
+                "refresh",
+                &if self.refresh.is_empty() {
+                    "empty"
+                } else {
+                    "set"
+                },
+            )
             .field("expires_at", &self.expires_at)
+            .field("refresh_usable", &self.refresh_usable)
             .finish()
     }
 }
@@ -45,9 +58,12 @@ impl std::fmt::Debug for Tokens {
 pub enum SignIn {
     /// Tokens arrived; the account is signed in.
     SignedIn,
-    /// Bambu sent (or will send) a code to the address, and this key ties the
-    /// answer to the attempt.
-    NeedsCode { tfa_key: String },
+    /// Bambu asked for a code before it will hand out tokens. `tfa_key` may be
+    /// empty for an email code that was not tied to one.
+    NeedsCode {
+        tfa_key: String,
+        kind: super::api::CodeKind,
+    },
 }
 
 #[cfg(test)]

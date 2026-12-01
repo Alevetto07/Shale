@@ -131,6 +131,7 @@ export function DevicePane({
   /// the gate is in Rust; this is only what the pane was told last.
   const [queueRun, setQueueRun] = useState("idle");
   const [files, setFiles] = useState<api.RemoteFile[]>([]);
+  const [filesPhase, setFilesPhase] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [filesNote, setFilesNote] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<api.RemoteFile | null>(null);
   const [pendingPrint, setPendingPrint] = useState<api.RemoteFile | null>(null);
@@ -538,20 +539,27 @@ export function DevicePane({
   async function refreshFiles() {
     if (!connected) {
       setFiles([]);
+      setFilesPhase("idle");
       return;
     }
+    setFilesPhase((phase) => (phase === "ready" ? "ready" : "loading"));
     try {
       const rows = await api.hostFiles();
       setFiles(Array.isArray(rows) ? rows : []);
       setFilesNote(null);
+      setFilesPhase("ready");
     } catch (err) {
       setFilesNote(String(err));
+      setFilesPhase("error");
     }
   }
 
   useEffect(() => {
     if (connected) void refreshFiles();
-    else setFiles([]);
+    else {
+      setFiles([]);
+      setFilesPhase("idle");
+    }
     // The list is refreshed on connect and by the button, not on every report.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connected]);
@@ -915,7 +923,11 @@ export function DevicePane({
 
       <section className="device-queue">
         <p className="device-label">On the printer</p>
-        {files.length === 0 ? (
+        {filesPhase === "loading" || (connected && filesPhase === "idle") ? (
+          <p className="device-note">Asking the printer for its files…</p>
+        ) : filesPhase === "error" ? (
+          <p className="device-note">{filesNote}</p>
+        ) : files.length === 0 ? (
           <p className="device-note">
             {connected
               ? "Nothing stored on the printer yet."
@@ -948,7 +960,7 @@ export function DevicePane({
             ))}
           </ul>
         )}
-        {filesNote ? <p className="device-note">{filesNote}</p> : null}
+        {filesPhase !== "error" && filesNote ? <p className="device-note">{filesNote}</p> : null}
         <Dialog
           open={pendingDelete != null}
           onOpenChange={(open) => {
