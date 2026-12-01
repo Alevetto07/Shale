@@ -11,8 +11,8 @@ flattening entirely (not recommended for production prints).
 `clearance_deg` object is the clearance measured on the machine: 15° left (−X),
 10° right (+X), 18° front/door (−Y) and 30° back (+Y). The radial body, sock
 and duct numbers are a copy of the P1S and are listed in `needs_measurement`;
-the slope limiter follows the four measured angles. The collision sweep keeps
-the radial copy as a floor and raises it with the cone of the steepest measured
-side, so the copied duct does not veto the 30° back. The
-interpolation is a quarter-ellipse in tan-space, documented in
-`src/clearance.rs`.
+the slope limiter follows the four measured angles, from a gradient smoothed
+over about 2 mm. Collision uses the azimuth from the nozzle to the material
+and the same quarter-ellipse, and is never looser than that cone. The copied
+duct does not stand in for it. The interpolation is a quarter-ellipse in
+tan-space, documented in `src/clearance.rs`.

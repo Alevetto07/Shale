@@ -488,15 +488,8 @@ fn clamp_top_surface_slopes_directional(
                     }
                     snapshot[y as usize * width + x as usize]
                 };
-                let component = |dx: isize, dy: isize| -> f64 {
-                    match (at(dx, dy), at(-dx, -dy)) {
-                        (Some(a), Some(b)) => (a - b) / (2.0 * step),
-                        (Some(a), None) => (a - z0) / step,
-                        (None, Some(b)) => (z0 - b) / step,
-                        (None, None) => 0.0,
-                    }
-                };
-                let cap = clearance.tan_cap(component(1, 0), component(0, 1)) * 1.001;
+                let (gx, gy) = crate::clearance::sampled_slope_gradient(step, &at);
+                let cap = clearance.tan_cap(gx, gy) * 1.001;
                 let mut z = z0;
                 for (dx, dy) in offsets {
                     let Some(other) = at(dx, dy) else {

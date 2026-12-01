@@ -82,8 +82,10 @@ impl DeformField {
 
     /// Horizontal gradient of the printable top at `(x, y)`, in rise per run.
     ///
-    /// `(0, 0)` when the column has no top. The uphill side of the nozzle is
-    /// this vector: a positive X component rises toward the right.
+    /// `(0, 0)` when the column has no top. The uphill side of the nozzle for
+    /// the slope limit is this vector: a positive X component rises toward the
+    /// right. It is sampled over about 2 mm, so a bead ridge does not choose
+    /// the side. Collision does not use it.
     pub fn top_gradient(&self, x: f64, y: f64) -> (f64, f64) {
         let step = self.grid.step.max(1e-9);
         let fx = (x - self.grid.origin[0]) / step;
@@ -93,24 +95,16 @@ impl DeformField {
         }
         let ix = fx.round() as isize;
         let iy = fy.round() as isize;
-        let sample = |dx: isize, dy: isize| -> Option<f64> {
+        let width = self.grid.width as isize;
+        let height = self.grid.height as isize;
+        crate::clearance::sampled_slope_gradient(step, |dx, dy| {
             let x = ix + dx;
             let y = iy + dy;
-            if x < 0 || y < 0 || x >= self.grid.width as isize || y >= self.grid.height as isize {
+            if x < 0 || y < 0 || x >= width || y >= height {
                 return None;
             }
             self.grid.z_top_smooth[y as usize * self.grid.width + x as usize]
-        };
-        let here = sample(0, 0);
-        let component = |dx: isize, dy: isize| -> f64 {
-            match (sample(dx, dy), sample(-dx, -dy), here) {
-                (Some(a), Some(b), _) => (a - b) / (2.0 * step),
-                (Some(a), None, Some(z)) => (a - z) / step,
-                (None, Some(b), Some(z)) => (z - b) / step,
-                _ => 0.0,
-            }
-        };
-        (component(1, 0), component(0, 1))
+        })
     }
 
     /// Lowest Z at which any column's deformation band starts.
@@ -1019,15 +1013,8 @@ fn relax_ramp_floor(
                     let j = y as usize * width + x as usize;
                     present[j].then_some(snapshot[j])
                 };
-                let component = |dx: isize, dy: isize| -> f64 {
-                    match (at(dx, dy), at(-dx, -dy)) {
-                        (Some(a), Some(b)) => (a - b) / (2.0 * step),
-                        (Some(a), None) => (a - here) / step,
-                        (None, Some(b)) => (here - b) / step,
-                        (None, None) => 0.0,
-                    }
-                };
-                let cap = clearance.tan_cap(component(1, 0), component(0, 1)) * margin;
+                let (gx, gy) = crate::clearance::sampled_slope_gradient(step, &at);
+                let cap = clearance.tan_cap(gx, gy) * margin;
                 let mut bound = here;
                 for (dx, dy) in offsets {
                     let Some(other) = at(dx, dy) else {

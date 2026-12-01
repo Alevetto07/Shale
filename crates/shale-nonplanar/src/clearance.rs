@@ -54,11 +54,21 @@
 //! angles are equal the ellipse is a circle and `β` is that angle in every
 //! direction, which is the symmetric cap the other printers already use.
 //!
-//! The cap is looked up from the gradient, the direction the surface actually
-//! rises. A plane that rises only toward +Y is a 30° back slope. A diagonal
-//! chord across that plane is a shallower path, and it is not reclassified as
-//! a slope toward the tight right side. Grid limits use `tan β(gradient)`
-//! times the distance to the neighbour.
+//! The slope cap is looked up from the gradient, the direction the surface
+//! actually rises, smoothed over about [`SLOPE_GRADIENT_BASELINE_MM`] so a
+//! single bead does not choose the side. A plane that rises only toward +Y is
+//! a 30° back slope. A diagonal chord across that plane is a shallower path,
+//! and it is not reclassified as a slope toward the tight right side. Grid
+//! limits use `tan β(gradient)` times the distance to the neighbour.
+//!
+//! Collision is a different lookup. The azimuth is the direction from the
+//! nozzle tip to the material sample, not the gradient under the nozzle, and
+//! the same quarter-ellipse is applied to that azimuth. A column 30 mm to the
+//! right of the nozzle is a right-side obstacle even when the surface under
+//! the nozzle rises toward the back. The allowance is that side's cone. It is
+//! not opened up to the steepest side, and the copied radial silhouette is
+//! not a floor under it: the right side is 10°, and a duct copied from another
+//! printer is looser than that.
 
 use serde::{Deserialize, Serialize};
 
@@ -123,8 +133,11 @@ impl DirectionalClearance {
             .max(self.back_deg)
     }
 
-    /// Smallest `tan` of the four sides. A caller with no uphill direction
-    /// uses it, so an unknown side stays on the tight angle.
+    /// Smallest `tan` of the four sides.
+    ///
+    /// Block pruning uses this. A tile is skipped only when its tallest sample
+    /// is under the tightest cone at the tile's nearest distance, so a sample
+    /// the copied duct would clear can still be a strike on the right.
     pub fn min_tan(&self) -> f64 {
         self.left_deg
             .to_radians()
@@ -196,6 +209,53 @@ fn cardinal_tan(deg: f64) -> f64 {
     deg.to_radians().tan().max(1e-6)
 }
 
+/// Horizontal span of a slope-limit gradient, each side of the sample.
+///
+/// Long enough that one bead does not choose the side. Collision does not
+/// use this; it uses the azimuth from the nozzle to the material.
+pub const SLOPE_GRADIENT_BASELINE_MM: f64 = 2.0;
+
+/// Cells to step for [`sampled_slope_gradient`]. One cell when the grid is
+/// already coarser than the baseline.
+pub fn slope_gradient_cells(step: f64) -> isize {
+    ((SLOPE_GRADIENT_BASELINE_MM / step.max(1e-9)).round() as isize).clamp(1, 8)
+}
+
+/// Rise per run of `sample`, over about [`SLOPE_GRADIENT_BASELINE_MM`].
+///
+/// `sample(dx, dy)` is the height `dx` cells in X and `dy` cells in Y from
+/// the point being measured. A missing long neighbour falls back to one
+/// cell on that axis. The divisor is the real distance, so a two-cell step
+/// is not read as twice the slope.
+pub fn sampled_slope_gradient(
+    step: f64,
+    mut sample: impl FnMut(isize, isize) -> Option<f64>,
+) -> (f64, f64) {
+    let step = step.max(1e-9);
+    let cells = slope_gradient_cells(step);
+    let mut component = |n: isize, axis_x: bool| -> Option<f64> {
+        let (dx, dy) = if axis_x { (n, 0) } else { (0, n) };
+        let run = step * n as f64;
+        match (sample(dx, dy), sample(-dx, -dy)) {
+            (Some(a), Some(b)) => Some((a - b) / (2.0 * run)),
+            (Some(a), None) => sample(0, 0).map(|z| (a - z) / run),
+            (None, Some(b)) => sample(0, 0).map(|z| (z - b) / run),
+            (None, None) => None,
+        }
+    };
+    let axis = |n: isize, axis_x: bool, component: &mut dyn FnMut(isize, bool) -> Option<f64>| {
+        match component(n, axis_x) {
+            Some(gradient) => gradient,
+            None if n > 1 => component(1, axis_x).unwrap_or(0.0),
+            None => 0.0,
+        }
+    };
+    (
+        axis(cells, true, &mut component),
+        axis(cells, false, &mut component),
+    )
+}
+
 /// JSON object on a head envelope. Absent fields fall back to the envelope's
 /// single default angle, so a profile can name only the sides that were measured.
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -244,6 +304,25 @@ mod tests {
         // Door side is -Y, back is +Y. See the module docs for the bed frame.
         assert!((clearance.max_slope_deg(0.0, -1.0) - 18.0).abs() < 1e-9);
         assert!((clearance.max_slope_deg(0.0, 4.0) - 30.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_bead_ridge_does_not_steer_the_slope_gradient() {
+        // A plane rising at 0.2 toward +X, with one bead sitting on the -X
+        // neighbour. One cell would point at the bead. Two cells read the plane.
+        let z = |dx: isize| match dx {
+            -2 => -0.4,
+            -1 => 0.5,
+            0 => 0.0,
+            1 => 0.2,
+            2 => 0.4,
+            _ => 0.2 * dx as f64,
+        };
+        assert_eq!(slope_gradient_cells(1.0), 2);
+        assert_eq!(slope_gradient_cells(3.0), 1);
+        let (gx, gy) = sampled_slope_gradient(1.0, |dx, dy| Some(z(dx) + 0.05 * dy as f64));
+        assert!((gx - 0.2).abs() < 1e-12, "{gx}");
+        assert!((gy - 0.05).abs() < 1e-12, "{gy}");
     }
 
     #[test]

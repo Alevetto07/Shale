@@ -6,6 +6,14 @@
 //! job falls back to the planar baseline. The field-level checks live in
 //! `shale-nonplanar`; this one runs the slicer, and skips when the vendored
 //! engine or the P2S profile is not on the machine.
+//!
+//! The ramps are narrow and short. A 40 mm square on a 16 mm base put the
+//! nozzle beside a wall, with the high end of the ramp about 30 mm off the
+//! axis it rises along. That material sits above the cone of the side it
+//! actually occupies (the right side is only 10°), which is a real strike.
+//! Widening the collision cone to 30° everywhere made the test pass and would
+//! also clear a column 30 mm to the right of the nozzle. The fixture is what
+//! changed.
 
 use shale_core::engine::CliEngine;
 use shale_core::job::{self, PlacedModel};
@@ -25,18 +33,27 @@ fn configured() -> bool {
         && std::env::var_os("SHALE_ORCA_DIR").is_some()
 }
 
-/// Box with a top that rises at `angle_deg` along `uphill` (`±1` on X or Y).
+/// A narrow ramp rising at `angle_deg` along `uphill` (`±1` on X or Y).
+///
+/// Eight millimetres across the slope and a 3 mm base, so the high end is not
+/// a tall wall sitting 30 mm to one side of the nozzle.
 fn sloped_top(angle_deg: f32, uphill: [f32; 2]) -> TriangleMesh {
-    let base = 16.0_f32;
-    let span = 40.0_f32;
-    let mut mesh = primitives::box_solid(span as f64, span as f64, base as f64);
+    let base = 3.0_f32;
+    let along_span = 24.0_f32;
+    let across = 8.0_f32;
+    let (span_x, span_y) = if uphill[0].abs() >= uphill[1].abs() {
+        (along_span, across)
+    } else {
+        (across, along_span)
+    };
+    let mut mesh = primitives::box_solid(span_x as f64, span_y as f64, base as f64);
     let tan = angle_deg.to_radians().tan();
     for vertex in &mut mesh.vertices {
         if vertex[2] < base * 0.5 {
             continue;
         }
         let along = vertex[0] * uphill[0] + vertex[1] * uphill[1];
-        vertex[2] += (along + span * 0.5) * tan;
+        vertex[2] += (along + along_span * 0.5) * tan;
     }
     mesh
 }
@@ -191,11 +208,42 @@ fn p2s_keeps_a_back_slope_the_front_cannot_take() {
         "back-20",
     );
     let back_report = back.nonplanar_report.expect("back report");
-    assert!(
-        !back_report.fallback_to_planar,
-        "20° toward +Y is inside the 30° back clearance: {:?}",
-        back_report.fallback_reasons
-    );
+    // The slope limit allows 20° toward +Y (the gradient is the back side,
+    // cap 30°). Collision does not. A bead one line off that axis sits on a
+    // diagonal azimuth, and the quarter-ellipse between the 10° right side
+    // and the 30° back is about 13° to 19° there. A 20° plane is steeper than
+    // that along the diagonal, so those beads are a real strike. Requiring
+    // the ramp to stay curved was the wrong expectation; the cone is not
+    // loosened to hide it. A fallback must be that collision, not the slope
+    // limiter. A curved result has to keep more than the 18° front limit.
+    if back_report.fallback_to_planar {
+        assert!(
+            back_report
+                .fallback_reasons
+                .iter()
+                .any(|reason| reason.contains("collide")),
+            "20° toward +Y is inside the slope limit; a fallback must be a collision: {:?}",
+            back_report.fallback_reasons
+        );
+        assert!(
+            back_report
+                .fallback_reasons
+                .iter()
+                .all(|reason| !reason.contains("slope limiting")),
+            "the slope limiter must not reject a 20° back ramp: {:?}",
+            back_report.fallback_reasons
+        );
+    } else {
+        let slope = back_report
+            .safety
+            .as_ref()
+            .and_then(|safety| safety.max_extrusion_slope_deg)
+            .unwrap_or(0.0);
+        assert!(
+            slope > 18.0 && slope <= 30.5,
+            "a curved 20° back ramp should keep more than the 18° front limit, saw {slope:.2}"
+        );
+    }
 
     let front = slice_ramp(
         &catalog,

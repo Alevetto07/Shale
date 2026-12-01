@@ -169,7 +169,8 @@ suggest. When all four angles are equal the ellipse is a circle, which is the
 single cap the other printers already use. The formula lives in
 `crates/shale-nonplanar/src/clearance.rs`.
 
-The lookup uses the gradient. A plane that rises only toward the back is a 30°
+The slope limit looks up the gradient, smoothed over about 2 mm so one bead
+does not choose the side. A plane that rises only toward the back is a 30°
 surface, and a diagonal chord across it stays a back slope. The grid allows a
 neighbour to sit `tan β(gradient)` times the distance higher. Judging that
 chord by the tighter side it points past would have capped a legal back slope
@@ -184,18 +185,29 @@ MCP tools stay capped at 10°. The clearance is computed when the job is sliced.
 It is not saved on the project, so it is not applied twice the next time the
 file is opened.
 
-The collision sweep on the P2S keeps the radial silhouette as a floor and
-raises it with the cone of the steepest measured side. The copied duct would
-have vetoed the measured 30° back (a 32 mm duct at 7 mm up is about 12°): a
-nozzle printing beside the part sees that slope standing 7.01 mm above the tip
-at 31.94 mm. The raise uses the steepest side in every direction. A diagonal
-sample of a back slope, and the same slope seen from beside the part, stays
-under the 30° cone. The bead ridge and the edge of the printed map point
-sideways, and classifying those samples as the tight right side left the duct
-in place. Each side's own angle is still the slope limit, checked per segment.
-The cone does not pull the floor down, so a bead the nozzle already clears is
-not a strike, including the ring just past the tip land where a 20° slope
-leaves about 0.10 mm of material 0.37 mm from the axis. A symmetric printer's
+The collision sweep does not use that gradient. At each printed sample it takes
+the azimuth from the nozzle tip to the material and applies the same
+quarter-ellipse. Right of the nozzle is 10°, left is 15°, toward the door is
+18°, toward the back is 30°, and a diagonal is the ellipse between the two
+sides it falls between. The allowance is never the steepest side: a 30° cone
+in every direction would clear a column 30 mm to the right of the nozzle, and
+the right side only clears 10° (`30 * tan 10°` is about 5.3 mm). The copied
+body and duct are not a floor under that cone, because the copy is looser than
+10° on the right, and they are not a ceiling either, because the copied duct
+(7 mm at 32 mm, about 12°) would veto the measured 30° back. Inside the tip
+land the bead being laid is the 0.1 mm squish tolerance, not a 30° ring, and
+that same tolerance is the floor for every sample: material at or below it is
+not an obstacle. Just past the land the cone itself is `d * tan β`. At 0.37 mm
+toward +X that is about 0.065 mm, so a bead of 0.12 mm (over the squish floor,
+over 10°, under 30°) strikes on the right and clears toward the back. The old
+ring allowed `tan 30°` there in every direction, about 0.21 mm, which let the
+right-side bead through.
+
+A wide 20° plane rising toward the back is inside the slope limit and not
+inside the collision cone. The slope limit sees a +Y gradient. Collision sees
+each bead's own azimuth, and a bead one line off the back axis sits where the
+ellipse between 10° and 30° is about 13° to 19°. That bead is a real strike.
+The check is not loosened to let the plane through. A symmetric printer's
 sweep is the old radial silhouette, unchanged.
 
 ## Safety checks

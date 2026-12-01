@@ -1011,15 +1011,7 @@ fn chamfer_magnitude_directional(
                     }
                     sample(&snapshot, at(x as usize, y as usize))
                 };
-                let component = |dx: isize, dy: isize| -> f64 {
-                    match (at_off(dx, dy), at_off(-dx, -dy)) {
-                        (Some(a), Some(b)) => (a - b) / (2.0 * step),
-                        (Some(a), None) => (a - here) / step,
-                        (None, Some(b)) => (here - b) / step,
-                        (None, None) => 0.0,
-                    }
-                };
-                let (gx, gy) = (component(1, 0), component(0, 1));
+                let (gx, gy) = crate::clearance::sampled_slope_gradient(step, &at_off);
                 let (ux, uy) = if negative_lift { (gx, gy) } else { (-gx, -gy) };
                 let cap = clearance.tan_cap(ux, uy);
                 let mut bound = here;
