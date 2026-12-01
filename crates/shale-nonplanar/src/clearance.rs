@@ -123,8 +123,8 @@ impl DirectionalClearance {
             .max(self.back_deg)
     }
 
-    /// Smallest `tan` of the four sides. A collision prune at distance `d` may
-    /// treat `d * min_tan()` as a lower bound on the allowed height.
+    /// Smallest `tan` of the four sides. A caller with no uphill direction
+    /// uses it, so an unknown side stays on the tight angle.
     pub fn min_tan(&self) -> f64 {
         self.left_deg
             .to_radians()

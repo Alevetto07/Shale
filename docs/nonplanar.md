@@ -184,11 +184,18 @@ MCP tools stay capped at 10°. The clearance is computed when the job is sliced.
 It is not saved on the project, so it is not applied twice the next time the
 file is opened.
 
-The collision sweep on the P2S uses the same cone. The copied duct would have
-vetoed the measured 30° back (a 32 mm duct at 7 mm up is about 12°), so the
-unmeasured radial silhouette is not the authority on a side that has been
-measured. The tip land is unchanged. A symmetric printer's sweep is the old
-radial silhouette, byte for byte.
+The collision sweep on the P2S keeps the radial silhouette as a floor and
+raises it with the measured cone. The copied duct would have vetoed the
+measured 30° back (a 32 mm duct at 7 mm up is about 12°), so on that side the
+cone stands above the copy. The cone does not tighten the nozzle. A
+neighbouring bead of a legal slope is a few tenths of a millimetre proud a
+couple of millimetres out, which the nozzle cone already clears, and reading
+the slope from one 0.1 mm cell follows the bead ridge rather than the part.
+The part slope is read over a few millimetres, so a diagonal sample of a back
+slope stays a back slope. Inside the tip land the orifice is round. The 0.1 mm
+squish tolerance covers slopes up to about 12°, and the land therefore allows
+a bead of the steepest measured side. A symmetric printer's sweep is the old
+radial silhouette, unchanged.
 
 ## Safety checks
 

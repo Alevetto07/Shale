@@ -343,30 +343,32 @@ impl PrintedHeightMap {
                                 }
                                 let d = d_sq.sqrt();
                                 let height = z - z_tip;
-                                // A symmetric head returns the old radial silhouette.
-                                // An asymmetric head uses the clearance of the
-                                // direction the printed surface rises, so a slope
-                                // straight toward the back is not struck for
-                                // standing across the tighter right side.
+                                // A symmetric head returns the radial silhouette.
+                                // On the P2S the measured cone only raises that
+                                // silhouette, so a sample it already clears is
+                                // not a strike and does not need a slope. The
+                                // slope is read over a few millimetres: one
+                                // 0.1 mm cell is the bead ridge, which points
+                                // sideways and would select the tight side.
                                 let limit = if envelope.collision_is_directional() {
-                                    let (gx, gy) = map_gradient(
-                                        &self.z,
-                                        self.width,
-                                        self.height,
-                                        cx,
-                                        cy,
-                                        self.step,
-                                    );
-                                    let (dx, dy) = if gx.abs() + gy.abs() < 1e-4 {
-                                        (-ddx, -ddy)
+                                    let silhouette = envelope.max_material_height_at(d);
+                                    if height <= silhouette {
+                                        silhouette
                                     } else {
-                                        (gx, gy)
-                                    };
-                                    let tan = envelope.measured_clearance().tan_cap(dx, dy);
-                                    if d <= envelope.tip_land_radius_mm {
-                                        COLLISION_TOLERANCE_MM
-                                    } else {
-                                        (d * tan).max(COLLISION_TOLERANCE_MM)
+                                        let (gx, gy) = surface_slope(
+                                            &self.z,
+                                            self.width,
+                                            self.height,
+                                            cx,
+                                            cy,
+                                            self.step,
+                                        );
+                                        let (dx, dy) = if gx.abs() + gy.abs() < 1e-4 {
+                                            (-ddx, -ddy)
+                                        } else {
+                                            (gx, gy)
+                                        };
+                                        envelope.directional_material_limit(d, dx, dy)
                                     }
                                 } else {
                                     envelope.max_material_height_at(d)
@@ -387,13 +389,37 @@ impl PrintedHeightMap {
     }
 }
 
-/// Rise per run of the printed map at one cell. Empty neighbours are ignored.
-fn map_gradient(
+/// Rise per run of the printed part at one cell.
+///
+/// A single 0.1 mm cell follows the bead ridge, which is sideways to the
+/// slope and would pick the tight side of an asymmetric head. A few
+/// millimetres follows the part. Empty neighbours are ignored, and a shorter
+/// baseline is used when the long one has not been printed yet.
+fn surface_slope(
     z: &[f64],
     width: usize,
     height: usize,
     ix: usize,
     iy: usize,
+    step: f64,
+) -> (f64, f64) {
+    for &reach in &[4.0_f64, 1.0] {
+        let cells = ((reach / step).round() as isize).max(1);
+        let slope = slope_over(z, width, height, ix, iy, cells, step);
+        if slope.0.abs() + slope.1.abs() > 1e-3 {
+            return slope;
+        }
+    }
+    slope_over(z, width, height, ix, iy, 1, step)
+}
+
+fn slope_over(
+    z: &[f64],
+    width: usize,
+    height: usize,
+    ix: usize,
+    iy: usize,
+    cells: isize,
     step: f64,
 ) -> (f64, f64) {
     let here = z[iy * width + ix];
@@ -406,15 +432,16 @@ fn map_gradient(
         let value = z[y as usize * width + x as usize];
         (value > 0.0).then_some(value)
     };
+    let run = step * cells as f64;
     let component = |dx: isize, dy: isize| -> f64 {
         match (sample(dx, dy), sample(-dx, -dy)) {
-            (Some(a), Some(b)) => (a - b) / (2.0 * step),
-            (Some(a), None) => (a - here) / step,
-            (None, Some(b)) => (here - b) / step,
+            (Some(a), Some(b)) => (a - b) / (2.0 * run),
+            (Some(a), None) => (a - here) / run,
+            (None, Some(b)) => (here - b) / run,
             (None, None) => 0.0,
         }
     };
-    (component(1, 0), component(0, 1))
+    (component(cells, 0), component(0, cells))
 }
 
 /// Distance from `p` to the closed interval `[lo, hi]`.
@@ -1010,6 +1037,65 @@ G1 X90 Y128 Z5
         assert!(
             !struck.is_empty(),
             "a tower on the plate must still stop a low travel"
+        );
+    }
+
+    /// The P2S cone raises the copied duct. It must not flag the neighbouring
+    /// bead of a slope the nozzle cone already clears: that is what the engine
+    /// slices reported, 0.44 mm of material 2.48 mm out, and 0.10 mm at 0.54 mm.
+    #[test]
+    fn p2s_legal_slope_clears_its_own_beads_and_a_wall_still_strikes() {
+        let envelope = crate::envelope::require_head_envelope("bambu_lab_p2s").expect("p2s");
+        let mut beads = PrintedHeightMap::new([100.0, 100.0], PRINTED_MAP_CELL_MM, 400, 400);
+        let tip = [120.0, 120.0];
+        let z_tip = 10.0;
+        // The CI failure: a bead of a 12° slope, a couple of millimetres out.
+        beads.raise(tip[0] - 2.48, tip[1], z_tip + 0.44);
+        assert!(
+            !move_collides(envelope, &beads, tip[0], tip[1], z_tip, 10.0, true),
+            "a 0.44 mm bead 2.48 mm out is inside the nozzle cone"
+        );
+        // A 20° self-bead inside the tip land. The 0.1 mm squish tolerance
+        // only covers slopes up to about 12°.
+        beads.raise(tip[0], tip[1] + 0.30, z_tip + 0.15);
+        assert!(
+            !move_collides(envelope, &beads, tip[0], tip[1], z_tip, 10.0, true),
+            "the orifice clears a bead of a measured slope"
+        );
+        // Something actually standing inside the land is still a strike.
+        beads.raise(tip[0] + 0.20, tip[1], z_tip + 2.0);
+        assert!(
+            move_collides(envelope, &beads, tip[0], tip[1], z_tip, 10.0, false),
+            "2 mm of material inside the tip land is a strike"
+        );
+
+        // A 20° plane toward +Y. At the duct it stands above the copied 7 mm
+        // cap, and the 30° back cone has to let it through, including on a
+        // diagonal where a per-ray ellipse would have said about 13°.
+        let mut plane = PrintedHeightMap::new([90.0, 90.0], PRINTED_MAP_CELL_MM, 600, 600);
+        let tan = 20.0_f64.to_radians().tan();
+        let origin = [90.0, 90.0];
+        for iy in 0..600 {
+            for ix in 0..600 {
+                let x = origin[0] + ix as f64 * PRINTED_MAP_CELL_MM;
+                let y = origin[1] + iy as f64 * PRINTED_MAP_CELL_MM;
+                let z = z_tip + tan * (y - tip[1]);
+                if z > 0.0 {
+                    plane.raise(x, y, z);
+                }
+            }
+        }
+        assert!(
+            !move_collides(envelope, &plane, tip[0], tip[1], z_tip, 10.0, true),
+            "a 20° rise toward +Y is inside the 30° back clearance"
+        );
+
+        // The same head still hits a column the silhouette cannot clear.
+        let mut wall = PrintedHeightMap::new([100.0, 100.0], PRINTED_MAP_CELL_MM, 400, 400);
+        wall.raise(tip[0] + 8.0, tip[1], z_tip + 15.0);
+        assert!(
+            move_collides(envelope, &wall, tip[0], tip[1], z_tip, 10.0, false),
+            "a 15 mm column 8 mm to the right strikes the head"
         );
     }
 }

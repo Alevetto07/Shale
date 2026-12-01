@@ -11,6 +11,8 @@ flattening entirely (not recommended for production prints).
 `clearance_deg` object is the clearance measured on the machine: 15° left (−X),
 10° right (+X), 18° front/door (−Y) and 30° back (+Y). The radial body, sock
 and duct numbers are a copy of the P1S and are listed in `needs_measurement`;
-the slope limiter and the collision sweep follow the four measured angles. The
+the slope limiter follows the four measured angles. The collision sweep keeps
+the radial copy as a floor and raises it with the measured cone, so the copied
+duct does not veto the 30° back. The
 interpolation is a quarter-ellipse in tan-space, documented in
 `src/clearance.rs`.
