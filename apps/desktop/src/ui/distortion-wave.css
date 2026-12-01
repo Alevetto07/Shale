@@ -40,10 +40,13 @@
 }
 
 .distortion-wave[data-playing="1"] .distortion-wave__content {
+  position: relative;
+  z-index: 1;
   overflow: hidden;
   border-radius: inherit;
 }
 
+.distortion-wave__overlay,
 .distortion-wave__gl,
 .distortion-wave__band,
 .distortion-wave__rim,
@@ -52,141 +55,190 @@
   pointer-events: none;
 }
 
+.distortion-wave__overlay {
+  inset: 0;
+  z-index: 5;
+  overflow: hidden;
+  border-radius: inherit;
+  transform: translateZ(0);
+}
+
 .distortion-wave__gl {
   inset: 0;
   z-index: 3;
   width: 100%;
   height: 100%;
   border-radius: inherit;
-  mix-blend-mode: screen;
-}
-
-.distortion-wave[data-light="1"] .distortion-wave__gl {
-  mix-blend-mode: multiply;
-}
-
-.distortion-wave__svg {
-  width: 0;
-  height: 0;
-  overflow: hidden;
-}
-
-.distortion-wave__band {
-  z-index: 2;
-  border-radius: inherit;
-  opacity: var(--dw-alpha, 0);
-  backdrop-filter: blur(14px) saturate(1.45);
-  -webkit-backdrop-filter: blur(14px) saturate(1.45);
-}
-
-.distortion-wave[data-axis="x"] .distortion-wave__band {
-  width: 38%;
-  height: 140%;
-  transform: translateX(-50%);
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 16%, #000 84%, transparent);
-  mask-image: linear-gradient(90deg, transparent, #000 16%, #000 84%, transparent);
-}
-
-.distortion-wave[data-axis="y"] .distortion-wave__band {
-  width: 140%;
-  height: 38%;
-  transform: translateY(-50%);
-  -webkit-mask-image: linear-gradient(180deg, transparent, #000 16%, #000 84%, transparent);
-  mask-image: linear-gradient(180deg, transparent, #000 16%, #000 84%, transparent);
-}
-
-.distortion-wave__crest {
-  position: absolute;
-  border-radius: inherit;
-  background: var(--dw-frost, rgba(255, 255, 255, 0.34));
-  filter: blur(7px);
-}
-
-.distortion-wave[data-axis="x"] .distortion-wave__crest {
-  top: 8%;
-  bottom: 8%;
-  left: 36%;
-  right: 36%;
-}
-
-.distortion-wave[data-axis="y"] .distortion-wave__crest {
-  left: 8%;
-  right: 8%;
-  top: 36%;
-  bottom: 36%;
-}
-
-.distortion-wave[data-axis="x"] .distortion-wave__band {
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    var(--dw-trail) 10%,
-    var(--dw-a) 30%,
-    var(--dw-b) 50%,
-    var(--dw-c) 70%,
-    var(--dw-lead) 90%,
-    transparent 100%
-  );
-}
-
-.distortion-wave[data-fallback="1"][data-axis="x"] .distortion-wave__band {
-  box-shadow:
-    -12px 0 16px var(--dw-trail),
-    12px 0 16px var(--dw-lead);
-}
-
-.distortion-wave[data-axis="y"] .distortion-wave__band {
-  background: linear-gradient(
-    180deg,
-    transparent 0%,
-    var(--dw-lead) 10%,
-    var(--dw-c) 30%,
-    var(--dw-b) 50%,
-    var(--dw-a) 70%,
-    var(--dw-trail) 90%,
-    transparent 100%
-  );
-}
-
-.distortion-wave[data-fallback="1"][data-axis="y"] .distortion-wave__band {
-  box-shadow:
-    0 -12px 16px var(--dw-lead),
-    0 12px 16px var(--dw-trail);
 }
 
 .distortion-wave[data-fallback="1"] .distortion-wave__gl {
   visibility: hidden;
 }
 
-.distortion-wave__spark {
-  display: none;
+.distortion-wave__svg {
   position: absolute;
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 6px var(--dw-b, #fff);
-  opacity: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
 }
 
-.distortion-wave[data-fallback="1"] .distortion-wave__spark {
+.distortion-wave__band {
+  z-index: 4;
+  opacity: var(--dw-alpha, 1);
+  overflow: hidden;
+}
+
+.distortion-wave__frost,
+.distortion-wave__tint {
+  position: absolute;
+  inset: 0;
+}
+
+.distortion-wave__frost {
+  z-index: 1;
+  backdrop-filter: blur(16px) saturate(1.7);
+  -webkit-backdrop-filter: blur(16px) saturate(1.7);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.distortion-wave__tint {
+  z-index: 2;
+}
+
+.distortion-wave[data-axis="x"] .distortion-wave__band {
+  top: 0;
+  bottom: 0;
+  width: 42%;
+  transform: translateX(-50%);
+}
+
+.distortion-wave[data-axis="x"] .distortion-wave__tint {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--dw-trail, rgba(40, 220, 255, 0.95)) 10%,
+    var(--dw-a, rgba(90, 230, 140, 0.92)) 30%,
+    var(--dw-b, rgba(255, 220, 70, 0.96)) 50%,
+    var(--dw-c, rgba(180, 140, 255, 0.92)) 70%,
+    var(--dw-lead, rgba(255, 60, 40, 0.95)) 90%,
+    transparent 100%
+  );
+}
+
+.distortion-wave[data-axis="y"] .distortion-wave__band {
+  left: 0;
+  right: 0;
+  height: 42%;
+  transform: translateY(-50%);
+}
+
+.distortion-wave[data-axis="y"] .distortion-wave__tint {
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    var(--dw-lead, rgba(255, 60, 40, 0.95)) 10%,
+    var(--dw-c, rgba(180, 140, 255, 0.92)) 30%,
+    var(--dw-b, rgba(255, 220, 70, 0.96)) 50%,
+    var(--dw-a, rgba(90, 230, 140, 0.92)) 70%,
+    var(--dw-trail, rgba(40, 220, 255, 0.95)) 90%,
+    transparent 100%
+  );
+}
+
+.distortion-wave__crest,
+.distortion-wave__lead,
+.distortion-wave__trail {
+  position: absolute;
+  pointer-events: none;
+}
+
+.distortion-wave__crest {
+  background: var(--dw-frost, rgba(255, 255, 255, 0.8));
+  filter: blur(8px);
+}
+
+.distortion-wave[data-axis="x"] .distortion-wave__crest {
+  top: 0;
+  bottom: 0;
+  left: 38%;
+  right: 38%;
+}
+
+.distortion-wave[data-axis="y"] .distortion-wave__crest {
+  left: 0;
+  right: 0;
+  top: 38%;
+  bottom: 38%;
+}
+
+.distortion-wave__lead,
+.distortion-wave__trail {
+  filter: blur(5px);
+  opacity: 0.95;
+}
+
+.distortion-wave[data-axis="x"] .distortion-wave__lead,
+.distortion-wave[data-axis="x"] .distortion-wave__trail {
+  top: 0;
+  bottom: 0;
+  width: 18%;
+}
+
+.distortion-wave[data-axis="x"] .distortion-wave__lead {
+  right: 6%;
+  background: var(--dw-lead, rgba(255, 50, 36, 0.95));
+}
+
+.distortion-wave[data-axis="x"] .distortion-wave__trail {
+  left: 6%;
+  background: var(--dw-trail, rgba(30, 210, 255, 0.95));
+}
+
+.distortion-wave[data-axis="y"] .distortion-wave__lead,
+.distortion-wave[data-axis="y"] .distortion-wave__trail {
+  left: 0;
+  right: 0;
+  height: 18%;
+}
+
+.distortion-wave[data-axis="y"] .distortion-wave__lead {
+  top: 6%;
+  background: var(--dw-lead, rgba(255, 50, 36, 0.95));
+}
+
+.distortion-wave[data-axis="y"] .distortion-wave__trail {
+  bottom: 6%;
+  background: var(--dw-trail, rgba(30, 210, 255, 0.95));
+}
+
+.distortion-wave__spark {
   display: block;
-  animation: distortion-wave-spark 1.15s ease-out forwards;
+  position: absolute;
+  z-index: 5;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 8px 2px #fff, 0 0 14px 3px var(--dw-b, #ffe56a);
+  animation: distortion-wave-spark 1.6s ease-in-out infinite;
 }
 
 .distortion-wave__rim {
-  z-index: 4;
+  z-index: 6;
   inset: 0;
   border-radius: inherit;
-  padding: 1.5px;
+  padding: 2px;
   background: conic-gradient(
     from var(--dw-rim, 0deg),
     transparent 0deg,
-    transparent 248deg,
-    var(--dw-rim-colour, transparent) 292deg,
-    transparent 338deg
+    transparent 210deg,
+    var(--dw-rim-colour, #fff) 255deg,
+    #fff 282deg,
+    var(--dw-rim-colour, #fff) 312deg,
+    transparent 348deg
   );
   opacity: var(--dw-rim-alpha, 0);
+  filter: drop-shadow(0 0 6px var(--dw-rim-colour, #fff));
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
@@ -199,19 +251,20 @@
 
 @keyframes distortion-wave-spark {
   0% {
-    opacity: 0;
-    transform: translate3d(0, 5px, 0);
+    opacity: 0.2;
+    transform: translate3d(0, 6px, 0);
   }
-  30% {
-    opacity: 0.9;
+  45% {
+    opacity: 1;
   }
   100% {
-    opacity: 0;
-    transform: translate3d(6px, -8px, 0);
+    opacity: 0.25;
+    transform: translate3d(8px, -10px, 0);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .distortion-wave__overlay,
   .distortion-wave__gl,
   .distortion-wave__band,
   .distortion-wave__rim,

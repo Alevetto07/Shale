@@ -6,6 +6,7 @@
 
 export const WAVE_MIN_MS = 1000;
 export const WAVE_MAX_MS = 1500;
+export const WAVE_SLOW_MS = 4000;
 export const CROSSFADE_MS = 320;
 
 /** Travel (0–1 along the eased path) at which the crest covers the middle. */
@@ -27,6 +28,8 @@ export interface WaveClock {
   durationMs: number;
   crestFired: boolean;
   axis: ResolvedAxis;
+  /** Dev capture. Travel is linear so the middle of the sweep stays on screen. */
+  slow: boolean;
 }
 
 export function clamp01(value: number): number {
@@ -52,8 +55,9 @@ export function waveTravel(linear: number): number {
  * Band centre in element space. Negative and past 1 sit just outside the box
  * so the glass enters and leaves rather than popping at the rim.
  */
-export function bandCentre(linear: number): number {
-  return -0.18 + waveTravel(linear) * 1.36;
+export function bandCentre(linear: number, slow = false): number {
+  const travel = slow ? clamp01(linear) : waveTravel(linear);
+  return -0.18 + travel * 1.36;
 }
 
 /** Full strength until the band has arrived, then a fade to nothing. */
@@ -75,8 +79,20 @@ export function rimAngle(linear: number): number {
 }
 
 /** Wide bars take a little longer than tall cards. Both stay inside 1.0–1.5 s. */
-export function waveDurationMs(axis: ResolvedAxis): number {
+export function waveDurationMs(axis: ResolvedAxis, slow = false): number {
+  if (slow) return WAVE_SLOW_MS;
   return axis === "x" ? 1360 : 1180;
+}
+
+/** Dev-only capture hook. `?wave=slow` stretches one pass to about four seconds. */
+export function waveSlowRequested(search: string): boolean {
+  return new URLSearchParams(search).get("wave") === "slow";
+}
+
+/** How long a wave may run before a caller reveals state on its own. */
+export function captureWaveMs(): number {
+  if (!import.meta.env.DEV || typeof window === "undefined") return WAVE_MAX_MS;
+  return waveSlowRequested(window.location.search) ? WAVE_SLOW_MS : WAVE_MAX_MS;
 }
 
 export function resolveAxis(axis: DistortionAxis, width: number, height: number): ResolvedAxis {
@@ -93,10 +109,11 @@ export function initialClock(): WaveClock {
     durationMs: 0,
     crestFired: false,
     axis: "x",
+    slow: false,
   };
 }
 
-export function beginWave(opts: { reduced: boolean; axis: ResolvedAxis }): WaveClock {
+export function beginWave(opts: { reduced: boolean; axis: ResolvedAxis; slow?: boolean }): WaveClock {
   if (opts.reduced) {
     return {
       mode: "crossfade",
@@ -105,15 +122,17 @@ export function beginWave(opts: { reduced: boolean; axis: ResolvedAxis }): WaveC
       durationMs: CROSSFADE_MS,
       crestFired: false,
       axis: opts.axis,
+      slow: false,
     };
   }
   return {
     mode: "wave",
     linear: 0,
     elapsedMs: 0,
-    durationMs: waveDurationMs(opts.axis),
+    durationMs: waveDurationMs(opts.axis, opts.slow === true),
     crestFired: false,
     axis: opts.axis,
+    slow: opts.slow === true,
   };
 }
 
@@ -130,7 +149,7 @@ export function stepWave(clock: WaveClock, dtMs: number): WaveStep {
   const duration = Math.max(1, clock.durationMs);
   const elapsed = Math.min(duration, clock.elapsedMs + Math.max(0, dtMs));
   const linear = elapsed / duration;
-  const travel = clock.mode === "crossfade" ? linear : waveTravel(linear);
+  const travel = clock.mode === "crossfade" || clock.slow ? linear : waveTravel(linear);
   const mark = clock.mode === "crossfade" ? 0.5 : CREST_TRAVEL;
   const fireCrest = !clock.crestFired && travel >= mark;
   const done = elapsed >= duration - 0.001;
@@ -142,6 +161,7 @@ export function stepWave(clock: WaveClock, dtMs: number): WaveStep {
       durationMs: clock.durationMs,
       crestFired: clock.crestFired || fireCrest,
       axis: clock.axis,
+      slow: clock.slow,
     },
     fireCrest,
     done,
@@ -255,7 +275,7 @@ export function bandPlacement(
   centre: number,
 ): { left: string; top: string } {
   if (axis === "x") {
-    return { left: `${centre * 100}%`, top: "-20%" };
+    return { left: `${centre * 100}%`, top: "0%" };
   }
-  return { left: "-20%", top: `${(1 - centre) * 100}%` };
+  return { left: "0%", top: `${(1 - centre) * 100}%` };
 }

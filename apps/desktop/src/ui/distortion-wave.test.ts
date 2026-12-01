@@ -14,6 +14,7 @@ import {
   visibleHold,
   waveDurationMs,
   waveIntensity,
+  waveSlowRequested,
   waveTravel,
   WAVE_MAX_MS,
   WAVE_MIN_MS,
@@ -39,6 +40,14 @@ describe("distortion wave timing", () => {
       expect(duration).toBeLessThanOrEqual(WAVE_MAX_MS);
     }
     expect(waveDurationMs("x")).toBeGreaterThan(waveDurationMs("y"));
+    const slow = beginWave({ reduced: false, axis: "x", slow: true });
+    expect(slow.durationMs).toBe(4000);
+    let clock = slow;
+    for (let step = 0; step < 125; step += 1) clock = stepWave(clock, 16).clock;
+    expect(bandCentre(clock.linear, true)).toBeGreaterThan(0.4);
+    expect(bandCentre(clock.linear, true)).toBeLessThan(0.62);
+    expect(waveSlowRequested("?wave=slow")).toBe(true);
+    expect(waveSlowRequested("?pane=prepare")).toBe(false);
   });
 
   it("fades intensity and the rim to zero at the end", () => {

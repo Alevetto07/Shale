@@ -37,10 +37,10 @@ void main() {
   float along = uAxis < 0.5 ? vUv.x : (1.0 - vUv.y);
   float across = uAxis < 0.5 ? vUv.y : vUv.x;
   float band = along - uCentre;
-  float body = exp(-band * band * 14.0);
-  float frost = exp(-band * band * 70.0);
-  float lead = exp(-pow(band - 0.075, 2.0) * 420.0);
-  float trail = exp(-pow(band + 0.075, 2.0) * 420.0);
+  float body = exp(-band * band * 7.5);
+  float frost = exp(-band * band * 48.0);
+  float lead = exp(-pow(band - 0.11, 2.0) * 280.0);
+  float trail = exp(-pow(band + 0.11, 2.0) * 280.0);
 
   float shift = 0.5 + 0.5 * sin(band * 16.0 + across * 7.0 + uTime * 2.4);
   float shift2 = 0.5 + 0.5 * sin(across * 11.0 - band * 5.0 - uTime * 1.6);
@@ -67,9 +67,10 @@ void main() {
   }
   colour += vec3(1.0) * dust;
 
-  float alpha = (body * 0.55 + frost * 0.55 + lead * 0.62 + trail * 0.58 + dust * 1.35) * uIntensity;
-  if (uLight > 0.5) alpha *= 0.92;
-  gl_FragColor = vec4(colour, clamp(alpha, 0.0, 0.82));
+  float alpha = (body * 0.72 + frost * 0.55 + lead * 0.9 + trail * 0.85 + dust * 1.6) * uIntensity;
+  if (uLight > 0.5) alpha *= 0.9;
+  alpha = clamp(alpha, 0.0, 0.92);
+  gl_FragColor = vec4(colour * alpha, alpha);
 }
 `;
 
@@ -104,7 +105,7 @@ export function createWavePainter(canvas: HTMLCanvasElement): WavePainter | null
   try {
     gl = canvas.getContext("webgl", {
       alpha: true,
-      premultipliedAlpha: false,
+      premultipliedAlpha: true,
       antialias: false,
       depth: false,
       stencil: false,
@@ -155,8 +156,8 @@ export function createWavePainter(canvas: HTMLCanvasElement): WavePainter | null
   let dead = false;
   return {
     draw(frame: WavePaint) {
-      const width = Math.max(1, canvas.clientWidth);
-      const height = Math.max(1, canvas.clientHeight);
+      const width = Math.max(1, Math.round(canvas.clientWidth));
+      const height = Math.max(1, Math.round(canvas.clientHeight));
       const ratio = Math.min(2, window.devicePixelRatio || 1);
       const pixelW = Math.max(1, Math.round(width * ratio));
       const pixelH = Math.max(1, Math.round(height * ratio));
@@ -206,11 +207,11 @@ export function themeIsLight(): boolean {
 
 /** Keep the CSS variables in step with the shader tints, for the fallback band. */
 export function applyTintVars(host: HTMLElement, tints: readonly [Rgb, Rgb, Rgb], light: boolean): void {
-  host.style.setProperty("--dw-a", rgbCss(tints[0], light ? 0.55 : 0.72));
-  host.style.setProperty("--dw-b", rgbCss(tints[1], light ? 0.5 : 0.78));
-  host.style.setProperty("--dw-c", rgbCss(tints[2], light ? 0.45 : 0.7));
-  host.style.setProperty("--dw-lead", rgbCss([0.95, 0.28, 0.24], light ? 0.55 : 0.7));
-  host.style.setProperty("--dw-trail", rgbCss([0.3, 0.86, 1], light ? 0.5 : 0.65));
-  host.style.setProperty("--dw-rim-colour", rgbCss(tints[0], 0.95));
-  host.style.setProperty("--dw-frost", light ? "rgba(20, 28, 48, 0.16)" : "rgba(255, 255, 255, 0.34)");
+  host.style.setProperty("--dw-a", rgbCss(tints[0], light ? 0.72 : 0.88));
+  host.style.setProperty("--dw-b", rgbCss(tints[1], light ? 0.76 : 0.94));
+  host.style.setProperty("--dw-c", rgbCss(tints[2], light ? 0.68 : 0.86));
+  host.style.setProperty("--dw-lead", rgbCss([1, 0.22, 0.16], 0.96));
+  host.style.setProperty("--dw-trail", rgbCss([0.15, 0.9, 1], 0.96));
+  host.style.setProperty("--dw-rim-colour", rgbCss(tints[1], 1));
+  host.style.setProperty("--dw-frost", light ? "rgba(255, 255, 255, 0.72)" : "rgba(255, 255, 255, 0.78)");
 }

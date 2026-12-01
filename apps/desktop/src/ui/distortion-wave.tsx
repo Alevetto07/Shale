@@ -17,6 +17,7 @@ import {
   tintPalette,
   visibleHold,
   waveIntensity,
+  waveSlowRequested,
   WAVE_MAX_MS,
   type CrestHold,
   type DistortionAxis,
@@ -46,6 +47,12 @@ export interface DistortionWaveProps {
 
 const MAP_W = 64;
 const MAP_H = 32;
+
+function slowWave(): boolean {
+  if (!import.meta.env.DEV) return false;
+  if (typeof window === "undefined") return false;
+  return waveSlowRequested(window.location.search);
+}
 
 function wantsReducedMotion(fromHook: boolean): boolean {
   if (fromHook) return true;
@@ -78,8 +85,8 @@ export function paintDisplacement(
       const noise = hash2(x * 0.37, y * 0.41) - 0.5;
       const wave = Math.sin(across * 11 + centre * 6);
       const mag = crest * clamp01(intensity);
-      const dx = (axis === "x" ? noise * 46 : wave * 22) * mag;
-      const dy = (axis === "y" ? noise * 46 : wave * 18) * mag;
+      const dx = (axis === "x" ? noise * 78 : wave * 36) * mag;
+      const dy = (axis === "y" ? noise * 78 : wave * 32) * mag;
       const index = (y * width + x) * 4;
       data[index] = Math.max(0, Math.min(255, Math.round(128 + dx)));
       data[index + 1] = Math.max(0, Math.min(255, Math.round(128 + dy)));
@@ -178,7 +185,7 @@ export function DistortionWave({
     const rect = host.getBoundingClientRect();
     const resolved = resolveAxis(axisRef.current, rect.width, rect.height);
     const reduced = wantsReducedMotion(reducedRef.current) || phase === "crossfade";
-    const clock = beginWave({ reduced, axis: resolved });
+    const clock = beginWave({ reduced, axis: resolved, slow: slowWave() });
     clockRef.current = clock;
     let crestFired = false;
     let finished = false;
@@ -192,6 +199,7 @@ export function DistortionWave({
       content.style.opacity = "";
       host.dataset.playing = "0";
       host.dataset.mode = "idle";
+      delete host.dataset.centre;
       host.style.removeProperty("--dw-alpha");
       host.style.removeProperty("--dw-rim");
       host.style.removeProperty("--dw-rim-alpha");
@@ -280,8 +288,9 @@ export function DistortionWave({
       if (current.mode === "crossfade") {
         content.style.opacity = String(crossfadeOpacity(linear));
       } else {
-        const centre = bandCentre(linear);
+        const centre = bandCentre(linear, current.slow);
         const intensity = waveIntensity(linear);
+        host.dataset.centre = centre.toFixed(3);
         host.style.setProperty("--dw-alpha", intensity.toFixed(3));
         host.style.setProperty("--dw-rim", `${rimAngle(linear)}deg`);
         host.style.setProperty("--dw-rim-alpha", rimAmount(linear).toFixed(3));
@@ -290,15 +299,30 @@ export function DistortionWave({
           bandRef.current.style.left = place.left;
           bandRef.current.style.top = place.top;
         }
-        if (map && mapCtx && painter && frame % 2 === 0) {
+        const canvas = canvasRef.current;
+        const bounds = host.getBoundingClientRect();
+        if (canvas && bounds.width >= 2 && bounds.height >= 2) {
+          canvas.style.width = `${Math.round(bounds.width)}px`;
+          canvas.style.height = `${Math.round(bounds.height)}px`;
+          host.dataset.gl = `${canvas.clientWidth}x${canvas.clientHeight}`;
+        }
+        if (map && mapCtx && frame % 2 === 0) {
           try {
             const pixels = mapCtx.createImageData(MAP_W, MAP_H);
             paintDisplacement(pixels.data, MAP_W, MAP_H, centre, current.axis, intensity);
             mapCtx.putImageData(pixels, 0, 0);
             const url = map.toDataURL("image/png");
-            imageRef.current?.setAttribute("href", url);
-            imageRef.current?.setAttributeNS("http://www.w3.org/1999/xlink", "href", url);
-            dispRef.current?.setAttribute("scale", ((current.axis === "x" ? 40 : 34) * intensity).toFixed(2));
+            const image = imageRef.current;
+            if (image) {
+              image.setAttribute("href", url);
+              image.setAttributeNS("http://www.w3.org/1999/xlink", "href", url);
+              const filter = image.parentNode;
+              if (filter) {
+                filter.removeChild(image);
+                filter.insertBefore(image, filter.firstChild);
+              }
+            }
+            dispRef.current?.setAttribute("scale", ((current.axis === "x" ? 130 : 110) * intensity).toFixed(1));
             if (intensity > 0.02) content.style.filter = `url(#${filterId})`;
           } catch {
             content.style.filter = "";
@@ -356,17 +380,31 @@ export function DistortionWave({
       </div>
       {playing && phase === "wave" ? (
         <>
-          <div ref={bandRef} className="distortion-wave__band" aria-hidden="true">
-            <span className="distortion-wave__crest" />
-            {sparks.map((at) => (
-              <i key={at} className="distortion-wave__spark" style={{ left: `${at}%`, top: `${(at * 3) % 70 + 12}%` }} />
-            ))}
+          <div className="distortion-wave__overlay" aria-hidden="true">
+            <div ref={bandRef} className="distortion-wave__band">
+              <span className="distortion-wave__frost" />
+              <span className="distortion-wave__tint" />
+              <span className="distortion-wave__trail" />
+              <span className="distortion-wave__crest" />
+              <span className="distortion-wave__lead" />
+              {sparks.map((at) => (
+                <i key={at} className="distortion-wave__spark" style={{ left: `${at}%`, top: `${(at * 3) % 70 + 12}%` }} />
+              ))}
+            </div>
+            <canvas ref={canvasRef} className="distortion-wave__gl" />
+            <div className="distortion-wave__rim" />
           </div>
-          <canvas ref={canvasRef} className="distortion-wave__gl" aria-hidden="true" />
-          <div className="distortion-wave__rim" aria-hidden="true" />
           <svg className="distortion-wave__svg" aria-hidden="true" width="0" height="0">
             <filter id={filterId} x="-25%" y="-25%" width="150%" height="150%" colorInterpolationFilters="sRGB">
-              <feImage ref={imageRef} result="map" preserveAspectRatio="none" />
+              <feImage
+                ref={imageRef}
+                result="map"
+                x="0%"
+                y="0%"
+                width="100%"
+                height="100%"
+                preserveAspectRatio="none"
+              />
               <feDisplacementMap
                 ref={dispRef}
                 in="SourceGraphic"

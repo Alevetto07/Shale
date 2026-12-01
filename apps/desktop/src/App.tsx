@@ -49,7 +49,7 @@ import { Dialog } from "./ui/dialog";
 import { SliceDock } from "./ui/slice-dock";
 import { DistortionWave } from "./ui/distortion-wave";
 import { readDistortionWaves, writeDistortionWaves } from "./ui/distortion-preferences";
-import { WAVE_MAX_MS } from "./ui/distortion-timing";
+import { captureWaveMs } from "./ui/distortion-timing";
 import { applyUiStyle, readUiStyle, writeUiStyle, type UiStyleId } from "./ui-styles";
 import {
   nonplanarFromSliceSettings,
@@ -1373,7 +1373,7 @@ export function App() {
           if (importPending.current?.models !== added) return;
           importPending.current = null;
           showImported();
-        }, WAVE_MAX_MS + 400);
+        }, captureWaveMs() + 400);
       }
     } catch (err) {
       const message = messageOf(err);
@@ -1570,7 +1570,7 @@ export function App() {
         if (orientPending.current?.id !== id || orientPending.current.transform !== transform) return;
         orientPending.current = null;
         apply();
-      }, WAVE_MAX_MS + 400);
+      }, captureWaveMs() + 400);
     } catch (err) {
       setError(messageOf(err));
     }
@@ -2432,7 +2432,7 @@ export function App() {
           if (supportPending.current !== plan) return;
           supportPending.current = null;
           setSupport(plan);
-        }, WAVE_MAX_MS + 400);
+        }, captureWaveMs() + 400);
       }
     } catch (err) {
       setError(messageOf(err));
