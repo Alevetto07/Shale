@@ -80,9 +80,20 @@ pub fn validate_gcode(
     let mut prev_e = 0.0f64;
     let mut have_e = false;
 
-    let slope_cap = field.max_angle_deg + SLOPE_CAP_TOLERANCE_DEG;
+    let slope_cap = if field.clearance.is_symmetric() {
+        field.max_angle_deg + SLOPE_CAP_TOLERANCE_DEG
+    } else {
+        field.clearance.max_deg() + SLOPE_CAP_TOLERANCE_DEG
+    };
     let max_slope = max_curved_band_extrusion_slope_deg(gcode, field);
-    let slope_ok = max_slope.is_none_or(|d| d <= slope_cap + 1e-6);
+    // A symmetric head compares the steepest extrusion with one cap. An
+    // asymmetric head asks each segment which side of the nozzle it climbs
+    // towards; a legal 15° rise on the left is not a failure of the 10° right.
+    let slope_ok = if field.clearance.is_symmetric() {
+        max_slope.is_none_or(|d| d <= slope_cap + 1e-6)
+    } else {
+        gcode_respects_max_angle(gcode, field)
+    };
 
     for raw in gcode.lines() {
         let line = raw.trim();

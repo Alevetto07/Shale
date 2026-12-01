@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::height_field::{build_height_field, HeightGrid};
+use crate::height_field::HeightGrid;
 use crate::mesh::Mesh;
 
 use super::types::SupportSpanInput;
@@ -61,6 +61,11 @@ pub struct DetectedFeature {
     pub overhang_angle_before_deg: Option<f64>,
     pub overhang_angle_after_deg: Option<f64>,
     pub note: String,
+    /// Uphill direction of the steepest cell, in bed XY. `(0, 0)` when unknown.
+    ///
+    /// Old detection JSON has no field; it deserialises as no particular side.
+    #[serde(default)]
+    pub uphill: [f64; 2],
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -75,8 +80,18 @@ pub fn detect(
     grid_step: f64,
     max_angle_deg: f64,
     band_thickness: f64,
+    clearance: Option<&crate::clearance::DirectionalClearance>,
 ) -> DetectionReport {
-    let grid = build_height_field(mesh, grid_step, max_angle_deg, band_thickness);
+    let grid = crate::height_field::build_height_field_timed(
+        mesh,
+        grid_step,
+        max_angle_deg,
+        band_thickness,
+        None,
+        &mut |_| {},
+        clearance,
+    )
+    .grid;
     let mut features = top_island_features(&grid, mesh.bounds(), band_thickness, max_angle_deg);
     for (next_id, span) in (features.len() as u32 + 1..).zip(spans.iter()) {
         features.push(span_to_feature(next_id, span));
@@ -100,6 +115,7 @@ fn span_to_feature(id: u32, span: &SupportSpanInput) -> DetectedFeature {
         anchor_ends: span.anchor_ends,
         overhang_angle_before_deg: Some(span.angle_from_vertical_deg),
         overhang_angle_after_deg: None,
+        uphill: [0.0, 0.0],
         note: format!(
             "{} span {:.1}×{:.1} mm at z={:.1}, anchors={}",
             span.kind, span.length_mm, span.width_mm, span.z_mm, span.anchor_ends
@@ -113,6 +129,7 @@ struct IslandStats {
     z_min: f64,
     z_max: f64,
     max_slope: f64,
+    uphill: [f64; 2],
     cells: usize,
 }
 
@@ -135,6 +152,7 @@ fn top_island_features(
             z_min: f64::INFINITY,
             z_max: f64::NEG_INFINITY,
             max_slope: 0.0,
+            uphill: [0.0, 0.0],
             cells: 0,
         };
         while let Some(i) = stack.pop() {
@@ -156,9 +174,11 @@ fn top_island_features(
             stats.max[0] = stats.max[0].max(x + grid.step);
             stats.max[1] = stats.max[1].max(y + grid.step);
             stats.max[2] = stats.max[2].max(z);
-            stats.max_slope = stats
-                .max_slope
-                .max(local_slope_deg(grid, ix, iy, max_angle_deg));
+            let slope = local_slope_deg(grid, ix, iy, max_angle_deg);
+            if slope > stats.max_slope {
+                stats.uphill = local_uphill(grid, ix, iy);
+            }
+            stats.max_slope = stats.max_slope.max(slope);
             for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                 let nx = ix as isize + dx;
                 let ny = iy as isize + dy;
@@ -207,9 +227,49 @@ fn top_island_features(
             overhang_angle_before_deg: None,
             overhang_angle_after_deg: None,
             note: top_note(kind, height_spread, island.max_slope),
+            uphill: island.uphill,
         });
     }
     features
+}
+
+/// Direction in which the steepest neighbour rises, as a bed step `(dx, dy)`.
+///
+/// This does not change [`local_slope_deg`]. It only records which side of the
+/// nozzle that slope points at, for the planner's reason text.
+fn local_uphill(grid: &HeightGrid, ix: usize, iy: usize) -> [f64; 2] {
+    let z0 = match grid.z_top_smooth[iy * grid.width + ix] {
+        Some(z) => z,
+        None => return [0.0, 0.0],
+    };
+    let mut best = 0.0_f64;
+    let mut uphill = [0.0, 0.0];
+    for (dx, dy) in [(1isize, 0isize), (-1, 0), (0, 1), (0, -1)] {
+        let nx = ix as isize + dx;
+        let ny = iy as isize + dy;
+        if nx < 0 || ny < 0 {
+            continue;
+        }
+        let (nx, ny) = (nx as usize, ny as usize);
+        if nx >= grid.width || ny >= grid.height {
+            continue;
+        }
+        let Some(z1) = grid.z_top_smooth[ny * grid.width + nx] else {
+            continue;
+        };
+        let dz = z1 - z0;
+        let slope = dz.abs().atan2(grid.step);
+        if slope > best {
+            best = slope;
+            // Height grows towards the neighbour, or back towards this cell.
+            uphill = if dz >= 0.0 {
+                [dx as f64, dy as f64]
+            } else {
+                [-(dx as f64), -(dy as f64)]
+            };
+        }
+    }
+    uphill
 }
 
 fn local_slope_deg(grid: &HeightGrid, ix: usize, iy: usize, _cap: f64) -> f64 {
@@ -245,7 +305,9 @@ fn top_note(kind: DetectedFeatureKind, spread: f64, slope: f64) -> String {
         DetectedFeatureKind::FlatTop => {
             format!("top height spread {spread:.2} mm, slope {slope:.1}°")
         }
-        DetectedFeatureKind::SlopedTop => format!("sloped top up to {slope:.1}° (spread {spread:.2} mm)"),
+        DetectedFeatureKind::SlopedTop => {
+            format!("sloped top up to {slope:.1}° (spread {spread:.2} mm)")
+        }
         DetectedFeatureKind::CurvedTop => {
             format!("curved top spread {spread:.2} mm, local slope up to {slope:.1}°")
         }

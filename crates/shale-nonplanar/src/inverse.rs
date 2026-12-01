@@ -32,7 +32,18 @@ fn clamp_slope_z(
         // budget") for a 0.167 mm hop the printer makes on every layer.
         return z;
     }
-    let max_dz = field.max_angle_deg.to_radians().tan() * step_horiz;
+    let max_dz = if field.clearance.is_symmetric() {
+        field.max_angle_deg.to_radians().tan() * step_horiz
+    } else {
+        let rise = z - prev[2];
+        let (gx, gy) = field.top_gradient(0.5 * (prev[0] + x), 0.5 * (prev[1] + y));
+        let (dx, dy) = if gx.abs() + gy.abs() < 1e-6 {
+            ((x - prev[0]) * rise.signum(), (y - prev[1]) * rise.signum())
+        } else {
+            (gx, gy)
+        };
+        field.clearance.tan_cap(dx, dy) * step_horiz
+    };
     let dz = z - prev[2];
     if dz.abs() > max_dz + 1e-9 {
         let bound = prev[2] + dz.signum() * max_dz;

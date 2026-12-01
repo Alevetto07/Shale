@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::OnceLock;
 
+use crate::clearance::{ClearanceDegrees, DirectionalClearance};
+
 /// Material closer than this to the tip is the bead being laid, not an obstacle.
 ///
 /// The nozzle rides on top of its own bead, so the freshly deposited layer is
@@ -55,6 +57,10 @@ pub struct HeadEnvelope {
     pub duct_x_offset_mm: [f64; 2],
     pub duct_z_mm: f64,
     pub default_max_clearance_angle_deg: f64,
+    /// Per-side nozzle clearance. Absent means four copies of
+    /// [`Self::default_max_clearance_angle_deg`].
+    #[serde(default)]
+    pub clearance_deg: Option<ClearanceDegrees>,
 }
 
 impl HeadEnvelope {
@@ -105,6 +111,91 @@ impl HeadEnvelope {
     /// nozzle axis strike this head?
     pub fn material_collides(&self, height_above_tip_mm: f64, distance_mm: f64) -> bool {
         height_above_tip_mm > self.max_material_height_at(distance_mm)
+    }
+
+    /// Measured clearance. Printers without per-side data are symmetric at
+    /// [`Self::default_max_clearance_angle_deg`].
+    pub fn measured_clearance(&self) -> DirectionalClearance {
+        match self.clearance_deg {
+            Some(sides) => sides.resolve(self.default_max_clearance_angle_deg),
+            None => DirectionalClearance::symmetric(self.default_max_clearance_angle_deg),
+        }
+    }
+
+    /// Clearance the slope limiter should enforce for a user's angle.
+    ///
+    /// A symmetric envelope keeps the historical rule: the user's angle *is*
+    /// the cap, including a CLI value above the envelope default. An
+    /// asymmetric envelope (the P2S) uses the measured sides. The user's angle
+    /// scales them down when it is below [`Self::default_max_clearance_angle_deg`]
+    /// and cannot open a side past its measurement.
+    pub fn effective_clearance(&self, user_max_angle_deg: f64) -> DirectionalClearance {
+        let measured = self.measured_clearance();
+        if measured.is_symmetric() {
+            return DirectionalClearance::symmetric(user_max_angle_deg);
+        }
+        let reference = self.default_max_clearance_angle_deg.max(1e-9);
+        let scale = (user_max_angle_deg / reference).clamp(0.0, 1.0);
+        measured.scaled(scale)
+    }
+
+    /// True when the collision sweep has to ask which side the material is on.
+    pub fn collision_is_directional(&self) -> bool {
+        !self.measured_clearance().is_symmetric()
+    }
+
+    /// Allowed material height at an offset from the nozzle tip.
+    ///
+    /// `(dx, dy)` points from the tip towards the material, in bed coordinates.
+    /// A symmetric head returns [`Self::max_material_height_at`] of the
+    /// distance, unchanged. A measured asymmetric head uses the clearance cone
+    /// on that side: the radial body and duct copied from another machine are
+    /// a stand-in, and must not veto a side that has been measured higher.
+    pub fn max_material_height_toward(&self, dx: f64, dy: f64) -> f64 {
+        let d = (dx * dx + dy * dy).sqrt();
+        if !self.collision_is_directional() {
+            return self.max_material_height_at(d);
+        }
+        self.directional_cone_height(d, dx, dy)
+    }
+
+    /// Lower bound on [`Self::max_material_height_toward`] for every point at
+    /// least `d` from the tip.
+    ///
+    /// Block pruning compares a tile's tallest sample with this. It equals
+    /// [`Self::max_material_height_at`] on a symmetric head, so those sweeps
+    /// prune exactly as before. On the P2S the bound is `d * tan(tightest side)`,
+    /// which is never above the true limit of a farther sample.
+    pub fn collision_height_lower_bound(&self, d: f64) -> f64 {
+        if !self.collision_is_directional() {
+            return self.max_material_height_at(d);
+        }
+        let d = d.abs();
+        if d <= self.tip_land_radius_mm {
+            return COLLISION_TOLERANCE_MM;
+        }
+        (d * self.measured_clearance().min_tan()).max(COLLISION_TOLERANCE_MM)
+    }
+
+    /// How far from the tip the sweep has to look.
+    ///
+    /// Symmetric heads keep their duct reach. The P2S cone does not stop at
+    /// the unmeasured duct, so the sweep looks far enough to see a slope that
+    /// exceeds the tight side of a part sitting next to the nozzle.
+    pub fn collision_search_radius_mm(&self) -> f64 {
+        let reach = self.horizontal_reach_mm();
+        if self.collision_is_directional() {
+            reach.max(80.0)
+        } else {
+            reach
+        }
+    }
+
+    fn directional_cone_height(&self, d: f64, dx: f64, dy: f64) -> f64 {
+        if d <= self.tip_land_radius_mm {
+            return COLLISION_TOLERANCE_MM;
+        }
+        (d * self.measured_clearance().tan_cap(dx, dy)).max(COLLISION_TOLERANCE_MM)
     }
 
     /// Horizontal reach of the envelope at a given height above the nozzle tip.
@@ -160,6 +251,7 @@ fn load_envelopes() -> &'static HashMap<String, HeadEnvelope> {
             ),
             ("bambu_lab_p1s", include_str!("../data/bambu_p1s_head.json")),
             ("bambu_lab_p1p", include_str!("../data/bambu_p1p_head.json")),
+            ("bambu_lab_p2s", include_str!("../data/bambu_p2s_head.json")),
             (
                 "bambu_lab_x1_carbon",
                 include_str!("../data/bambu_x1_carbon_head.json"),
@@ -183,6 +275,7 @@ pub fn envelope_catalogue() -> Vec<&'static str> {
         "bambu_lab_a1_mini",
         "bambu_lab_p1s",
         "bambu_lab_p1p",
+        "bambu_lab_p2s",
         "bambu_lab_x1_carbon",
         "bambu_lab_h2d",
     ]
@@ -394,8 +487,65 @@ mod tests {
             text,
             "non-planar needs a toolhead envelope; printer 'creality_k1' has none \
              (supported: bambu_lab_a1, bambu_lab_a1_mini, bambu_lab_p1s, bambu_lab_p1p, \
-             bambu_lab_x1_carbon, bambu_lab_h2d)"
+             bambu_lab_p2s, bambu_lab_x1_carbon, bambu_lab_h2d)"
         );
         assert_eq!(err.printer_id, "creality_k1");
+    }
+
+    #[test]
+    fn p2s_clearance_is_the_measured_sides_and_the_user_angle_only_tightens_it() {
+        let env = require_head_envelope("bambu_lab_p2s").expect("p2s");
+        assert!(env.collision_is_directional());
+        let full = env.effective_clearance(10.0);
+        assert!((full.left_deg - 15.0).abs() < 1e-9);
+        assert!((full.right_deg - 10.0).abs() < 1e-9);
+        assert!((full.front_deg - 18.0).abs() < 1e-9);
+        assert!((full.back_deg - 30.0).abs() < 1e-9);
+        // 10° is the reference, so the default job keeps the measurement.
+        // 8° scales every side. 12° cannot open a side past what was measured.
+        let tighter = env.effective_clearance(8.0);
+        assert!((tighter.right_deg - 8.0).abs() < 1e-9);
+        assert!((tighter.left_deg - 12.0).abs() < 1e-9);
+        assert!((tighter.back_deg - 24.0).abs() < 1e-9);
+        let wider = env.effective_clearance(12.0);
+        assert!((wider.back_deg - 30.0).abs() < 1e-9);
+        assert!((wider.right_deg - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_symmetric_printer_still_takes_the_user_angle_as_the_cap() {
+        let env = require_head_envelope("bambu_lab_a1").expect("a1");
+        assert!(!env.collision_is_directional());
+        let asked = env.effective_clearance(12.0);
+        assert!(asked.is_symmetric());
+        assert!((asked.left_deg - 12.0).abs() < 1e-12);
+        // The sweep's directional query is the old radial silhouette.
+        let radial = env.max_material_height_at(6.0);
+        assert!((env.max_material_height_toward(6.0, 0.0) - radial).abs() < 1e-12);
+        assert!(
+            (env.max_material_height_toward(-2.0, 3.0)
+                - env.max_material_height_at(3.605551275463989))
+            .abs()
+                < 1e-9
+        );
+        assert!((env.collision_height_lower_bound(6.0) - radial).abs() < 1e-12);
+        assert!((env.collision_search_radius_mm() - env.horizontal_reach_mm()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn p2s_cone_is_the_side_that_faces_the_material() {
+        let env = require_head_envelope("bambu_lab_p2s").expect("p2s");
+        let d = 8.0;
+        let right = d * 10.0_f64.to_radians().tan();
+        let left = d * 15.0_f64.to_radians().tan();
+        let front = d * 18.0_f64.to_radians().tan();
+        let back = d * 30.0_f64.to_radians().tan();
+        assert!((env.max_material_height_toward(d, 0.0) - right).abs() < 1e-9);
+        assert!((env.max_material_height_toward(-d, 0.0) - left).abs() < 1e-9);
+        assert!((env.max_material_height_toward(0.0, -d) - front).abs() < 1e-9);
+        assert!((env.max_material_height_toward(0.0, d) - back).abs() < 1e-9);
+        // The tightest side at this distance is a valid prune bound.
+        assert!(env.collision_height_lower_bound(d) <= right + 1e-9);
+        assert!(env.collision_search_radius_mm() >= 80.0);
     }
 }

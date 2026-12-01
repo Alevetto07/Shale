@@ -87,15 +87,22 @@ block and silicone sock column, and the part-cooling duct, expressed as
 | `bambu_lab_a1_mini` | 4.76 mm | 0.30 mm | 17.5° | 12.0 mm | 4.5 mm / 6.5 mm | 8 / 26 mm | 6.0 mm | 26 mm |
 | `bambu_lab_p1p` | 5.20 mm | 0.35 mm | 17.5° | 14.0 mm | 5.0 mm / 7.0 mm | 10 / 32 mm | 7.0 mm | 32 mm |
 | `bambu_lab_p1s` | 5.20 mm | 0.35 mm | 17.5° | 14.0 mm | 5.0 mm / 7.0 mm | 10 / 32 mm | 7.0 mm | 32 mm |
+| `bambu_lab_p2s` | 5.20 mm | 0.35 mm | 17.5° | 14.0 mm | 5.0 mm / 7.0 mm | 10 / 32 mm | 7.0 mm | 32 mm |
 | `bambu_lab_x1_carbon` | 5.20 mm | 0.35 mm | 17.5° | 14.5 mm | 5.5 mm / 7.5 mm | 12 / 34 mm | 7.5 mm | 34 mm |
 | `bambu_lab_h2d` | 5.50 mm | 0.35 mm | 17.5° | 16.0 mm | 5.5 mm / 8.0 mm | 14 / 36 mm | 8.0 mm | 36 mm |
 
-All six are marked `calibrated: true` with `calibration_tier: conservative`, and
-each lists the fields still to be measured on real hardware in
-`needs_measurement`. The envelope is conservative by construction: the duct is
-checked all the way round using the larger of its two offsets, so a hit reported
-by Shale is a hit the head *could* make, not necessarily one it will make from
-that side.
+The A1, A1 mini, P1P, P1S, X1 Carbon and H2D are marked `calibrated: true` with
+`calibration_tier: conservative`, and each lists the fields still to be measured
+on real hardware in `needs_measurement`. The envelope is conservative by
+construction: the duct is checked all the way round using the larger of its two
+offsets, so a hit reported by Shale is a hit the head *could* make, not
+necessarily one it will make from that side.
+
+The P2S row is different. Its radial body, sock and duct figures are a copy of
+the P1S until those parts are measured (`needs_measurement` names them, and
+`calibration_tier` is `directional-clearance`). The slope limit and the
+collision sweep do not use that radial stand-in. They use the four angles
+measured on the machine, described in the next section.
 
 Any other printer is refused: `check_printer` returns an error naming the
 printers that have an envelope. Slicing planar on those printers is always
@@ -124,13 +131,75 @@ The effective slope cap is `max_angle + SLOPE_CAP_TOLERANCE_DEG` (0.5°), so the
 default job verifies against 10.5°: 10° of design slope plus half a degree for
 discretisation.
 
+### Directional clearance on the P2S
+
+The P2S nozzle was measured on the machine, and the four sides are not the same.
+Bed axes are Bambu's: the printable area starts at the front-left corner, +X
+points right as you stand at the door, +Y points away from the door into the
+machine, and the door itself is −Y. Shale's G-code uses that frame (a front-left
+origin on a 256 mm bed).
+
+| Side of the nozzle, from the front | Bed direction the surface rises towards | Clearance |
+| --- | --- | --- |
+| Left | −X | 15° |
+| Right | +X | 10° |
+| Front, the door | −Y | 18° |
+| Back | +Y | 30° |
+
+The side that meets the part is the uphill side. The uphill vector is the
+horizontal gradient `(∂z/∂x, ∂z/∂y)`. A surface rising towards +X (height grows
+as X grows) is met by the right side of the nozzle, so the 10° limit applies.
+Rising towards −X uses 15°, towards the door (−Y) uses 18°, and towards the
+back (+Y) uses 30°.
+
+A diagonal is not an average of the degrees. Opposite sides differ, so one
+ellipse centred on the origin cannot represent them. Each quadrant is its own
+quarter-ellipse in slope (`tan` of the angle). With `(ux, uy)` the uphill
+direction as a unit vector, and `tx`, `ty` the tangents of that quadrant's two
+cardinal clearances:
+
+```text
+tan β = 1 / hypot(ux / tx, uy / ty)
+```
+
+On an axis this is the measured angle. In between, β lies between the two
+cardinals and closer to the tighter one: a 45° slope in the right/back quadrant
+(10° and 30°) is allowed up to about 13.4°, not the 20° a degree average would
+suggest. When all four angles are equal the ellipse is a circle, which is the
+single cap the other printers already use. The formula lives in
+`crates/shale-nonplanar/src/clearance.rs`.
+
+The lookup uses the gradient. A plane that rises only toward the back is a 30°
+surface, and a diagonal chord across it stays a back slope. The grid allows a
+neighbour to sit `tan β(gradient)` times the distance higher. Judging that
+chord by the tighter side it points past would have capped a legal back slope
+at about 19°.
+
+The user's angle still matters. On a symmetric printer it *is* the cap,
+including a CLI value above 10°. On the P2S, 10° (the envelope default, and the
+tightest measured side) keeps the four measured angles. A lower angle scales
+every side by the same factor, so 8° becomes 12° / 8° / 14.4° / 24°. A higher
+CLI angle cannot open a side past its measurement. The desktop slider and the
+MCP tools stay capped at 10°. The clearance is computed when the job is sliced.
+It is not saved on the project, so it is not applied twice the next time the
+file is opened.
+
+The collision sweep on the P2S uses the same cone. The copied duct would have
+vetoed the measured 30° back (a 32 mm duct at 7 mm up is about 12°), so the
+unmeasured radial silhouette is not the authority on a side that has been
+measured. The tip land is unchanged. A symmetric printer's sweep is the old
+radial silhouette, byte for byte.
+
 ## Safety checks
 
 The curved G-code is accepted only when all of these pass. Every failure is
 named; nothing is silently repaired.
 
-* **Slope.** Measured maximum extrusion slope against the effective cap
-  (`slope_cap_deg`, `max_extrusion_slope_deg`, `slope_within_cap`).
+* **Slope.** On a symmetric printer, the steepest extrusion against the
+  effective cap (`slope_cap_deg`, `max_extrusion_slope_deg`,
+  `slope_within_cap`). On the P2S each segment is compared with the clearance
+  of the side it climbs towards, and `slope_cap_deg` is the loosest side so a
+  legal rise on the left is not reported as over the 10° right.
 * **Z range.** Every move must stay inside the printer's Z limit and above the
   bed (`z_within_limits`, `max_z_seen`, `z_limit_mm`).
 * **Swept collisions.** Every extruding and travel move is sampled at 0.1 mm and
@@ -203,7 +272,9 @@ shale slice examples/nonplanar-demo.stl \
 * `--nonplanar <mode>` — `off` (default), `curved-tops`, `auto`.
 * `--max-angle <deg>` — default 10, the value the envelopes are calibrated for.
   The CLI parses it as given; the MCP tools refuse anything outside
-  `0 < angle <= 10`.
+  `0 < angle <= 10`. On the P2S, 10° means the measured sides (15° left, 10°
+  right, 18° towards the door, 30° back) and a lower angle scales them. The
+  summary then includes a `nonplanar_clearance` line.
 * `--nonplanar-strict` — fail instead of falling back to planar.
 * `--printer <id>` — omitted, the catalogue's default printer is used.
 * The usual job flags apply: `--layer`, `--infill`, `--supports`, `--material`,
@@ -265,7 +336,10 @@ The Prepare workspace and the Slice settings sheet share one Non-planar panel.
 Mode, maximum angle, strict, and the experimental underside opt-in are job
 settings on the same `UserSettings` the CLI and MCP use. They are saved with
 the project and default to off. The angle control is capped at 10°, matching
-`check_user_max_angle`. A printer without a head envelope is told so before
+`check_user_max_angle`. At 10° the job uses the printer's measured clearance;
+on the P2S that is 15° left, 10° right, 18° towards the door and 30° back, and
+a lower angle scales every side. The panel says so under the slider. A printer
+without a head envelope is told so before
 the slice, and the slice command refuses the job with the same error the MCP
 tools return.
 

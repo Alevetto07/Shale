@@ -125,6 +125,7 @@ pub fn build_height_field(
         band_thickness,
         None,
         &mut |_| {},
+        None,
     )
     .grid
 }
@@ -141,6 +142,7 @@ pub fn build_height_field_timed(
     band_thickness: f64,
     deadline: Option<std::time::Instant>,
     progress: &mut dyn FnMut(f32),
+    clearance: Option<&crate::clearance::DirectionalClearance>,
 ) -> HeightFieldBuild {
     let (min, max) = mesh.bounds();
     let step = step.max(0.1);
@@ -206,7 +208,11 @@ pub fn build_height_field_timed(
 
     let mut z_top_smooth = gaussian_blur_optional(&z_top, width, height, 1.0);
     if !timed_out {
-        clamp_top_surface_slopes(&mut z_top_smooth, width, height, step, max_angle_deg);
+        if let Some(clearance) = clearance.filter(|c| !c.is_symmetric()) {
+            clamp_top_surface_slopes_directional(&mut z_top_smooth, width, height, step, clearance);
+        } else {
+            clamp_top_surface_slopes(&mut z_top_smooth, width, height, step, max_angle_deg);
+        }
     }
     let mut z_band_start = vec![None; width * height];
     for (top, start) in z_top_smooth.iter().zip(z_band_start.iter_mut()) {
@@ -442,6 +448,78 @@ pub fn clamp_top_surface_slopes(
     }
 }
 
+/// Pull a high cell down until the surface gradient fits the uphill clearance.
+///
+/// The allowance is the clearance of the gradient, times the distance to the
+/// neighbour. It is not the clearance of the chord itself: a plane that rises
+/// only toward +Y is a back slope, and a diagonal chord across it must not be
+/// judged as if the surface rose toward the tight right side.
+fn clamp_top_surface_slopes_directional(
+    field: &mut [Option<f64>],
+    width: usize,
+    height: usize,
+    step: f64,
+    clearance: &crate::clearance::DirectionalClearance,
+) {
+    let offsets = [
+        (1isize, 0isize),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    ];
+    for _ in 0..64 {
+        let snapshot = field.to_vec();
+        let mut changed = false;
+        for iy in 0..height {
+            for ix in 0..width {
+                let i = iy * width + ix;
+                let Some(z0) = snapshot[i] else {
+                    continue;
+                };
+                let at = |dx: isize, dy: isize| -> Option<f64> {
+                    let x = ix as isize + dx;
+                    let y = iy as isize + dy;
+                    if x < 0 || y < 0 || x >= width as isize || y >= height as isize {
+                        return None;
+                    }
+                    snapshot[y as usize * width + x as usize]
+                };
+                let component = |dx: isize, dy: isize| -> f64 {
+                    match (at(dx, dy), at(-dx, -dy)) {
+                        (Some(a), Some(b)) => (a - b) / (2.0 * step),
+                        (Some(a), None) => (a - z0) / step,
+                        (None, Some(b)) => (z0 - b) / step,
+                        (None, None) => 0.0,
+                    }
+                };
+                let cap = clearance.tan_cap(component(1, 0), component(0, 1)) * 1.001;
+                let mut z = z0;
+                for (dx, dy) in offsets {
+                    let Some(other) = at(dx, dy) else {
+                        continue;
+                    };
+                    if z0 <= other {
+                        continue;
+                    }
+                    let dist = ((dx * dx + dy * dy) as f64).sqrt() * step;
+                    z = z.min(other + cap * dist);
+                }
+                if z0 - z > 1e-6 {
+                    field[i] = Some(z);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 pub fn gaussian_blur_optional(
     field: &[Option<f64>],
     width: usize,
@@ -639,7 +717,10 @@ mod tests {
                 triangles.push([base + 1, base + 3, base + 2]);
             }
         }
-        let mesh = crate::mesh::Mesh { vertices, triangles };
+        let mesh = crate::mesh::Mesh {
+            vertices,
+            triangles,
+        };
         let started = std::time::Instant::now();
         let grid = build_height_field(&mesh, 0.5, 10.0, 0.8);
         let elapsed = started.elapsed();
@@ -657,7 +738,7 @@ mod tests {
     fn a_passed_deadline_stops_the_pre_pass() {
         let mesh = box_mesh(20.0, 20.0, 8.0);
         let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
-        let built = build_height_field_timed(&mesh, 1.0, 10.0, 1.0, Some(past), &mut |_| {});
+        let built = build_height_field_timed(&mesh, 1.0, 10.0, 1.0, Some(past), &mut |_| {}, None);
         assert!(built.timed_out);
         assert!(built.grid.z_top.iter().all(|z| z.is_none()));
     }

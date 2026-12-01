@@ -3,7 +3,12 @@
 use crate::mesh::Mesh;
 use serde::{Deserialize, Serialize};
 
+use crate::clearance::DirectionalClearance;
 use crate::height_field::HeightGrid;
+
+fn default_clearance() -> DirectionalClearance {
+    DirectionalClearance::symmetric(10.0)
+}
 
 /// How one column maps: the shear lift and the physical transition below it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,7 +36,14 @@ pub struct DeformField {
     /// Island-wise flattening strength in \[0, 1\]; 1 = full bend.
     pub island_strength: Vec<f64>,
     /// Slope limit applied when inverse-mapping G-code segments (degrees).
+    ///
+    /// On a symmetric head this is the cap in every direction. On the P2S the
+    /// per-side limit is [`Self::clearance`]; this field stays the user's
+    /// angle so a header can still name the knob they set.
     pub max_angle_deg: f64,
+    /// Nozzle clearance by side. Symmetric profiles take [`Self::max_angle_deg`].
+    #[serde(default = "default_clearance")]
+    pub clearance: DirectionalClearance,
     /// Connected top sheets the field flattens (one flat target each).
     #[serde(default)]
     pub top_islands: usize,
@@ -56,6 +68,51 @@ pub(crate) struct ColumnLimits {
 }
 
 impl DeformField {
+    /// `tan` of the slope cap for a surface whose uphill direction is `(dx, dy)`.
+    ///
+    /// A symmetric clearance returns `tan(max_angle_deg)` and ignores the
+    /// direction, which is the cap every existing printer was checked against.
+    pub fn tan_cap(&self, dx: f64, dy: f64) -> f64 {
+        if self.clearance.is_symmetric() {
+            self.max_angle_deg.to_radians().tan()
+        } else {
+            self.clearance.tan_cap(dx, dy)
+        }
+    }
+
+    /// Horizontal gradient of the printable top at `(x, y)`, in rise per run.
+    ///
+    /// `(0, 0)` when the column has no top. The uphill side of the nozzle is
+    /// this vector: a positive X component rises toward the right.
+    pub fn top_gradient(&self, x: f64, y: f64) -> (f64, f64) {
+        let step = self.grid.step.max(1e-9);
+        let fx = (x - self.grid.origin[0]) / step;
+        let fy = (y - self.grid.origin[1]) / step;
+        if !fx.is_finite() || !fy.is_finite() {
+            return (0.0, 0.0);
+        }
+        let ix = fx.round() as isize;
+        let iy = fy.round() as isize;
+        let sample = |dx: isize, dy: isize| -> Option<f64> {
+            let x = ix + dx;
+            let y = iy + dy;
+            if x < 0 || y < 0 || x >= self.grid.width as isize || y >= self.grid.height as isize {
+                return None;
+            }
+            self.grid.z_top_smooth[y as usize * self.grid.width + x as usize]
+        };
+        let here = sample(0, 0);
+        let component = |dx: isize, dy: isize| -> f64 {
+            match (sample(dx, dy), sample(-dx, -dy), here) {
+                (Some(a), Some(b), _) => (a - b) / (2.0 * step),
+                (Some(a), None, Some(z)) => (a - z) / step,
+                (None, Some(b), Some(z)) => (z - b) / step,
+                _ => 0.0,
+            }
+        };
+        (component(1, 0), component(0, 1))
+    }
+
     /// Lowest Z at which any column's deformation band starts.
     ///
     /// Below it no column can be deformed, so callers can skip the map. This is a
@@ -745,7 +802,7 @@ impl DeformField {
             start[i] = z_band - min_ramp;
             present[i] = true;
         }
-        if max_dz > 1e-9 {
+        if self.clearance.is_symmetric() && max_dz > 1e-9 {
             let diag = max_dz * std::f64::consts::SQRT_2;
             for iy in 0..height {
                 for ix in 0..width {
@@ -787,6 +844,16 @@ impl DeformField {
                     }
                 }
             }
+        } else if !self.clearance.is_symmetric() {
+            relax_ramp_floor(
+                &mut start,
+                &present,
+                width,
+                height,
+                step,
+                margin.clamp(0.05, 1.0),
+                &self.clearance,
+            );
         }
         let mut ramps = vec![0.0; n];
         for i in 0..n {
@@ -908,6 +975,82 @@ impl DeformField {
     }
 }
 
+/// Pull neighbouring ramp floors together at the clearance of the side the
+/// floor rises towards.
+///
+/// The allowance is that uphill clearance times the distance, for the same
+/// reason as the top clamp: a floor that climbs only toward the back is met
+/// by the back of the nozzle, including where a diagonal chord crosses it.
+fn relax_ramp_floor(
+    start: &mut [f64],
+    present: &[bool],
+    width: usize,
+    height: usize,
+    step: f64,
+    margin: f64,
+    clearance: &DirectionalClearance,
+) {
+    let offsets = [
+        (1isize, 0isize),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    ];
+    for _ in 0..64 {
+        let snapshot = start.to_vec();
+        let mut changed = false;
+        for iy in 0..height {
+            for ix in 0..width {
+                let i = iy * width + ix;
+                if !present[i] {
+                    continue;
+                }
+                let here = snapshot[i];
+                let at = |dx: isize, dy: isize| -> Option<f64> {
+                    let x = ix as isize + dx;
+                    let y = iy as isize + dy;
+                    if x < 0 || y < 0 || x >= width as isize || y >= height as isize {
+                        return None;
+                    }
+                    let j = y as usize * width + x as usize;
+                    present[j].then_some(snapshot[j])
+                };
+                let component = |dx: isize, dy: isize| -> f64 {
+                    match (at(dx, dy), at(-dx, -dy)) {
+                        (Some(a), Some(b)) => (a - b) / (2.0 * step),
+                        (Some(a), None) => (a - here) / step,
+                        (None, Some(b)) => (here - b) / step,
+                        (None, None) => 0.0,
+                    }
+                };
+                let cap = clearance.tan_cap(component(1, 0), component(0, 1)) * margin;
+                let mut bound = here;
+                for (dx, dy) in offsets {
+                    let Some(other) = at(dx, dy) else {
+                        continue;
+                    };
+                    if here <= other {
+                        continue;
+                    }
+                    let dist = ((dx * dx + dy * dy) as f64).sqrt() * step;
+                    bound = bound.min(other + cap * dist);
+                }
+                if here - bound > 1e-6 {
+                    start[i] = bound;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 pub fn build_deform_field(
     grid: HeightGrid,
     band_thickness: f64,
@@ -935,6 +1078,7 @@ pub fn build_deform_field(
         nominal_layer,
         island_strength: vec![1.0; len],
         max_angle_deg,
+        clearance: DirectionalClearance::symmetric(max_angle_deg),
         top_islands,
         node_ramp: Vec::new(),
     }
@@ -1117,6 +1261,7 @@ mod tests {
             nominal_layer: 0.2,
             island_strength: vec![1.0; len],
             max_angle_deg: 10.0,
+            clearance: DirectionalClearance::symmetric(10.0),
             top_islands: 1,
             node_ramp: Vec::new(),
         }

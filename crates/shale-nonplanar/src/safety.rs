@@ -1,5 +1,6 @@
 //! Hard guarantee: extrusion slopes in the curved band stay within `max_angle_deg`.
 
+use crate::clearance::DirectionalClearance;
 use crate::config::SlopeLimitingReport;
 use crate::deform::DeformField;
 
@@ -35,6 +36,31 @@ fn point_in_curved_band_geom(field: &DeformField, p: [f64; 3]) -> bool {
     // The transition below the band is curved too: a ramp that starts under
     // `z_band` is where a negative rim-referenced lift stretches the layers.
     t.lift.abs() > 1e-12 && p[2] >= t.z_band - t.ramp - 0.05 && p[2] <= col.h_top + 0.05
+}
+
+/// A symmetric head compares the segment with the scalar cap. An asymmetric
+/// head compares it with the clearance of the side the segment climbs towards.
+fn extrusion_exceeds_cap(
+    field: &DeformField,
+    prev: [f64; 3],
+    point: [f64; 3],
+    deg: f64,
+    symmetric_limit_deg: f64,
+) -> bool {
+    if field.clearance.is_symmetric() {
+        return deg > symmetric_limit_deg;
+    }
+    let dz = point[2] - prev[2];
+    let (gx, gy) = field.top_gradient(0.5 * (prev[0] + point[0]), 0.5 * (prev[1] + point[1]));
+    let (dx, dy) = if gx.abs() + gy.abs() < 1e-6 {
+        (
+            (point[0] - prev[0]) * dz.signum(),
+            (point[1] - prev[1]) * dz.signum(),
+        )
+    } else {
+        (gx, gy)
+    };
+    deg > field.clearance.max_slope_deg(dx, dy) + SLOPE_CAP_TOLERANCE_DEG
 }
 
 fn slope_deg(a: [f64; 3], b: [f64; 3]) -> Option<f64> {
@@ -99,7 +125,7 @@ fn scan_violations(
         if let Some(prev) = prev_extrusion {
             if segment_in_curved_band(field, prev, point) {
                 if let Some(deg) = slope_deg(prev, point) {
-                    if deg > limit_deg {
+                    if extrusion_exceeds_cap(field, prev, point, deg, limit_deg) {
                         sink(Violation {
                             x: 0.5 * (prev[0] + point[0]),
                             y: 0.5 * (prev[1] + point[1]),
@@ -229,6 +255,13 @@ pub fn restrict_to_printable_top(field: &mut DeformField) -> usize {
                 Some(z) if field.island_strength[i] > 0.0 => z,
                 _ => continue,
             };
+            if !field.clearance.is_symmetric() {
+                if footprint_cell_exceeds_clearance(field, ix, iy, here) {
+                    field.island_strength[i] = 0.0;
+                    cut += 1;
+                }
+                continue;
+            }
             let mut slope = 0.0_f64;
             for (dx, dy) in [(1isize, 0isize), (0, 1)] {
                 let (px, py) = (ix as isize + dx, iy as isize + dy);
@@ -419,7 +452,19 @@ pub fn level_slope_violations(field: &DeformField, layer_h: f64) -> (f64, Vec<us
                     let pa = field.inverse_z(xa, ya, z_def);
                     let pb = field.inverse_z(xb, yb, z_def);
                     let slope = (pa - pb).abs() / distance;
-                    if slope > tan_cap {
+                    let cap = if field.clearance.is_symmetric() {
+                        tan_cap
+                    } else {
+                        let (gx, gy) = field.top_gradient(0.5 * (xa + xb), 0.5 * (ya + yb));
+                        let dz = pb - pa;
+                        let (dx, dy) = if gx.abs() + gy.abs() < 1e-6 {
+                            ((xb - xa) * dz.signum(), (yb - ya) * dz.signum())
+                        } else {
+                            (gx, gy)
+                        };
+                        field.clearance.tan_cap(dx, dy)
+                    };
+                    if slope > cap {
                         let deg = slope.atan().to_degrees();
                         if deg > worst {
                             worst = deg;
@@ -605,7 +650,14 @@ pub fn limit_field_slopes(field: &mut DeformField, layer_h: f64) -> SlopeLimitin
     } else {
         field.nominal_layer.max(0.04)
     };
-    let cap_deg = field.max_angle_deg;
+    // Symmetric heads report the user's angle. An asymmetric head reports the
+    // loosest side, so a legal slope on that side is not a failed cap; the
+    // per-direction scan is what decides `converged`.
+    let cap_deg = if field.clearance.is_symmetric() {
+        field.max_angle_deg
+    } else {
+        field.clearance.max_deg()
+    };
     // Measured on the field as it arrived, before the transition pass moves
     // anything. Callers compare this with a slope taken on that same field.
     let (worst_before, _) = level_slope_violations(field, layer);
@@ -746,8 +798,35 @@ fn lipschitz_limit_lift(field: &mut DeformField) {
     }
     let mut positive: Vec<f64> = lift.iter().map(|value| value.max(0.0)).collect();
     let mut negative: Vec<f64> = lift.iter().map(|value| (-value).max(0.0)).collect();
-    chamfer_magnitude(&mut positive, &live, &constrains, width, height, max_dz);
-    chamfer_magnitude(&mut negative, &live, &constrains, width, height, max_dz);
+    if field.clearance.is_symmetric() {
+        chamfer_magnitude(&mut positive, &live, &constrains, width, height, max_dz);
+        chamfer_magnitude(&mut negative, &live, &constrains, width, height, max_dz);
+    } else {
+        // Positive lift (a ramp pulled up to its high end) rises opposite the
+        // printed surface. Negative lift (a dome pressed down onto its rim)
+        // rises with the printed surface. The allowance is the clearance of
+        // the side the *printed* surface climbs towards.
+        chamfer_magnitude_directional(
+            &mut positive,
+            &live,
+            &constrains,
+            width,
+            height,
+            step,
+            &field.clearance,
+            false,
+        );
+        chamfer_magnitude_directional(
+            &mut negative,
+            &live,
+            &constrains,
+            width,
+            height,
+            step,
+            &field.clearance,
+            true,
+        );
+    }
     for i in 0..n {
         if !live[i] || base[i].abs() <= 1e-9 {
             continue;
@@ -760,6 +839,37 @@ fn lipschitz_limit_lift(field: &mut DeformField) {
         let ratio = (target / base[i]).clamp(0.0, field.island_strength[i]);
         field.island_strength[i] = ratio;
     }
+}
+
+/// Cut a column whose own top rises steeper than the clearance on its uphill side.
+fn footprint_cell_exceeds_clearance(field: &DeformField, ix: usize, iy: usize, here: f64) -> bool {
+    let width = field.grid.width;
+    let height = field.grid.height;
+    let step = field.grid.step.max(1e-9);
+    let sample = |x: isize, y: isize| -> Option<f64> {
+        if x < 0 || y < 0 || x >= width as isize || y >= height as isize {
+            return None;
+        }
+        field.grid.z_top_smooth[y as usize * width + x as usize]
+    };
+    let component = |dx: isize, dy: isize| -> f64 {
+        let (px, py) = (ix as isize + dx, iy as isize + dy);
+        let (nx, ny) = (ix as isize - dx, iy as isize - dy);
+        match (sample(px, py), sample(nx, ny)) {
+            (Some(a), Some(b)) => (a - b) / (2.0 * step),
+            (Some(a), None) => (a - here) / step,
+            (None, Some(b)) => (here - b) / step,
+            (None, None) => 0.0,
+        }
+    };
+    let gx = component(1, 0);
+    let gy = component(0, 1);
+    let slope = (gx * gx + gy * gy).sqrt();
+    if slope < 1e-9 {
+        return false;
+    }
+    let cap = (field.clearance.max_slope_deg(gx, gy) - FOOTPRINT_SLOPE_MARGIN_DEG).max(0.5);
+    slope.atan().to_degrees() > cap
 }
 
 /// Pull magnitudes down so neighbours differ by at most `max_dz`.
@@ -843,6 +953,94 @@ fn chamfer_magnitude(
                 }
             }
             values[i] = bound;
+        }
+    }
+}
+
+/// As [`chamfer_magnitude`], but the allowance is the clearance of the
+/// direction the printed surface climbs, not the direction of each grid chord.
+///
+/// `negative_lift` is the dome case: the stored values are `-lift`, so a
+/// growing magnitude is a surface rising in that same direction. Positive lift
+/// is the opposite: the surface rises back towards the neighbour the magnitude
+/// grew away from. A plane rising only toward the back therefore keeps the
+/// back clearance, including on the diagonal chords across it.
+#[allow(clippy::too_many_arguments)]
+fn chamfer_magnitude_directional(
+    values: &mut [f64],
+    live: &[bool],
+    constrains: &[bool],
+    width: usize,
+    height: usize,
+    step: f64,
+    clearance: &DirectionalClearance,
+    negative_lift: bool,
+) {
+    let sample = |values: &[f64], j: usize| -> Option<f64> {
+        if !constrains[j] {
+            return None;
+        }
+        Some(if live[j] { values[j] } else { 0.0 })
+    };
+    let offsets = [
+        (1isize, 0isize),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    ];
+    let at = |ix: usize, iy: usize| iy * width + ix;
+    for _ in 0..64 {
+        let snapshot = values.to_vec();
+        let mut changed = false;
+        for iy in 0..height {
+            for ix in 0..width {
+                let i = at(ix, iy);
+                if !live[i] {
+                    continue;
+                }
+                let here = snapshot[i];
+                let at_off = |dx: isize, dy: isize| -> Option<f64> {
+                    let x = ix as isize + dx;
+                    let y = iy as isize + dy;
+                    if x < 0 || y < 0 || x >= width as isize || y >= height as isize {
+                        return None;
+                    }
+                    sample(&snapshot, at(x as usize, y as usize))
+                };
+                let component = |dx: isize, dy: isize| -> f64 {
+                    match (at_off(dx, dy), at_off(-dx, -dy)) {
+                        (Some(a), Some(b)) => (a - b) / (2.0 * step),
+                        (Some(a), None) => (a - here) / step,
+                        (None, Some(b)) => (here - b) / step,
+                        (None, None) => 0.0,
+                    }
+                };
+                let (gx, gy) = (component(1, 0), component(0, 1));
+                let (ux, uy) = if negative_lift { (gx, gy) } else { (-gx, -gy) };
+                let cap = clearance.tan_cap(ux, uy);
+                let mut bound = here;
+                for (dx, dy) in offsets {
+                    let Some(other) = at_off(dx, dy) else {
+                        continue;
+                    };
+                    if here <= other {
+                        continue;
+                    }
+                    let dist = ((dx * dx + dy * dy) as f64).sqrt() * step;
+                    bound = bound.min(other + cap * dist);
+                }
+                if here - bound > 1e-6 {
+                    values[i] = bound;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
         }
     }
 }

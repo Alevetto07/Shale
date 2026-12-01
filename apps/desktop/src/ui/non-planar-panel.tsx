@@ -74,6 +74,11 @@ export function NonPlanarPanel(props: Props) {
             </label>
           </div>
         </div>
+        <p className="nonplanar-slot__note">
+          10° uses the printer&apos;s measured clearance. On the P2S that is 15° to the left, 10° to
+          the right, 18° towards the door and 30° towards the back. A lower angle scales every side
+          down.
+        </p>
         <label className="nonplanar-slot__check">
           <input
             type="checkbox"
@@ -103,6 +108,9 @@ export function NonPlanarPanel(props: Props) {
       </details>
 
       <p className="nonplanar-slot__note">{ENVELOPE_NOTE}</p>
+      {props.report?.clearance_note ? (
+        <p className="nonplanar-slot__note">Nozzle clearance: {props.report.clearance_note}</p>
+      ) : null}
 
       {props.value.mode === "off" ? (
         <label className="nonplanar-slot__check">

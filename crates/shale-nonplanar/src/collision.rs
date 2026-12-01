@@ -256,7 +256,7 @@ impl PrintedHeightMap {
         if self.max_z <= floor {
             return None;
         }
-        let reach = envelope.horizontal_reach_mm();
+        let reach = envelope.collision_search_radius_mm();
         if !reach.is_finite() || reach <= 0.0 {
             return None;
         }
@@ -295,7 +295,7 @@ impl PrintedHeightMap {
                 }
                 // The limit grows with distance, so the nearest edge of the
                 // block bounds what any sample inside it may carry.
-                if top <= z_tip + envelope.max_material_height_at(d_min_sq.sqrt()) {
+                if top <= z_tip + envelope.collision_height_lower_bound(d_min_sq.sqrt()) {
                     continue;
                 }
                 let ty0 = (sy as usize * SUPER).min(self.tile_rows);
@@ -320,7 +320,7 @@ impl PrintedHeightMap {
                         if d_min_sq > outer_sq {
                             continue;
                         }
-                        if top <= z_tip + envelope.max_material_height_at(d_min_sq.sqrt()) {
+                        if top <= z_tip + envelope.collision_height_lower_bound(d_min_sq.sqrt()) {
                             continue;
                         }
                         let cy0 = ty * TILE;
@@ -343,7 +343,34 @@ impl PrintedHeightMap {
                                 }
                                 let d = d_sq.sqrt();
                                 let height = z - z_tip;
-                                let limit = envelope.max_material_height_at(d);
+                                // A symmetric head returns the old radial silhouette.
+                                // An asymmetric head uses the clearance of the
+                                // direction the printed surface rises, so a slope
+                                // straight toward the back is not struck for
+                                // standing across the tighter right side.
+                                let limit = if envelope.collision_is_directional() {
+                                    let (gx, gy) = map_gradient(
+                                        &self.z,
+                                        self.width,
+                                        self.height,
+                                        cx,
+                                        cy,
+                                        self.step,
+                                    );
+                                    let (dx, dy) = if gx.abs() + gy.abs() < 1e-4 {
+                                        (-ddx, -ddy)
+                                    } else {
+                                        (gx, gy)
+                                    };
+                                    let tan = envelope.measured_clearance().tan_cap(dx, dy);
+                                    if d <= envelope.tip_land_radius_mm {
+                                        COLLISION_TOLERANCE_MM
+                                    } else {
+                                        (d * tan).max(COLLISION_TOLERANCE_MM)
+                                    }
+                                } else {
+                                    envelope.max_material_height_at(d)
+                                };
                                 if height > limit {
                                     let excess = height - limit;
                                     if best.is_none_or(|b| excess > b.0) {
@@ -358,6 +385,36 @@ impl PrintedHeightMap {
         }
         best.map(|(_, height, d)| (height, d))
     }
+}
+
+/// Rise per run of the printed map at one cell. Empty neighbours are ignored.
+fn map_gradient(
+    z: &[f64],
+    width: usize,
+    height: usize,
+    ix: usize,
+    iy: usize,
+    step: f64,
+) -> (f64, f64) {
+    let here = z[iy * width + ix];
+    let sample = |dx: isize, dy: isize| -> Option<f64> {
+        let x = ix as isize + dx;
+        let y = iy as isize + dy;
+        if x < 0 || y < 0 || x >= width as isize || y >= height as isize {
+            return None;
+        }
+        let value = z[y as usize * width + x as usize];
+        (value > 0.0).then_some(value)
+    };
+    let component = |dx: isize, dy: isize| -> f64 {
+        match (sample(dx, dy), sample(-dx, -dy)) {
+            (Some(a), Some(b)) => (a - b) / (2.0 * step),
+            (Some(a), None) => (a - here) / step,
+            (None, Some(b)) => (here - b) / step,
+            (None, None) => 0.0,
+        }
+    };
+    (component(1, 0), component(0, 1))
 }
 
 /// Distance from `p` to the closed interval `[lo, hi]`.

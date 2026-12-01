@@ -683,6 +683,8 @@ export interface NonplanarReportView {
   worst_slope_deg: number | null;
   surfaces: NonplanarSurfaceView[];
   envelope_note: string;
+  /** Present when the printer's nozzle clearance differs by side. */
+  clearance_note?: string | null;
 }
 
 export interface SliceSettings {

@@ -6,3 +6,11 @@ before treating collisions as exact.
 
 Set `calibrated` to `false` in a local copy only if you want Shale to skip collision
 flattening entirely (not recommended for production prints).
+
+`bambu_p2s_head.json` is the exception to the single 10° cap. Its
+`clearance_deg` object is the clearance measured on the machine: 15° left (−X),
+10° right (+X), 18° front/door (−Y) and 30° back (+Y). The radial body, sock
+and duct numbers are a copy of the P1S and are listed in `needs_measurement`;
+the slope limiter and the collision sweep follow the four measured angles. The
+interpolation is a quarter-ellipse in tan-space, documented in
+`src/clearance.rs`.
