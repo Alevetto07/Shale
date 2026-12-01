@@ -92,6 +92,11 @@ pub struct NonplanarOptions {
     /// cannot be verified still produces the flat G-code the job already sliced.
     #[serde(default)]
     pub strict: bool,
+    /// Printer clearance for this slice. Absent means a symmetric cap at
+    /// [`Self::max_angle_deg`]. The slice fills it from the head envelope; it
+    /// is not a setting the desktop saves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<crate::clearance::DirectionalClearance>,
     /// Let auto plan the underside bands (overhang / cantilever / bridge).
     ///
     /// Off by default. A band under the part has the part itself above it at the
@@ -116,6 +121,7 @@ impl Default for NonplanarOptions {
             defer_post_pass: false,
             strict: false,
             underside_bands: false,
+            clearance: None,
         }
     }
 }
@@ -138,6 +144,14 @@ impl NonplanarOptions {
 
     pub fn active_for_printer(&self, printer_id: &str) -> bool {
         self.mode.active() && Self::allowed_for_printer(printer_id)
+    }
+
+    /// Clearance in force for this job. A saved project leaves it unset, and
+    /// the cap is then the single `max_angle_deg` in every direction.
+    pub fn active_clearance(&self) -> crate::clearance::DirectionalClearance {
+        self.clearance.unwrap_or_else(|| {
+            crate::clearance::DirectionalClearance::symmetric(self.max_angle_deg)
+        })
     }
 
     /// Refuse a non-planar request on a printer without a toolhead envelope.
@@ -200,7 +214,7 @@ mod tests {
             err,
             "non-planar needs a toolhead envelope; printer 'creality_k1' has none \
              (supported: bambu_lab_a1, bambu_lab_a1_mini, bambu_lab_p1s, bambu_lab_p1p, \
-             bambu_lab_x1_carbon, bambu_lab_h2d)"
+             bambu_lab_p2s, bambu_lab_x1_carbon, bambu_lab_h2d)"
         );
         // Planar slicing on the same printer stays allowed.
         assert!(NonplanarOptions::default()
@@ -393,4 +407,10 @@ pub struct NonplanarReport {
     pub fallback_reasons: Vec<String>,
     #[serde(default)]
     pub safety: Option<SafetyReport>,
+    /// Per-side nozzle clearance, when the printer is not symmetric.
+    ///
+    /// Absent on every printer that still uses one angle. A saved report from
+    /// before this field existed deserialises with it empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance_note: Option<String>,
 }

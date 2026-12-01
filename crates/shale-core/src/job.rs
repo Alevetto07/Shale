@@ -719,9 +719,15 @@ pub fn slice_with_boxes(
             Vec::new()
         };
         on_progress(EngineProgress::new(0.05, "Planning curved layers"));
+        // Clearance comes from the envelope at slice time. It is not stored on
+        // the project, so a saved 10° is not applied twice on the next open.
+        let mut nonplanar = settings.nonplanar.clone();
+        if let Some(envelope) = shale_nonplanar::envelope::head_envelope_for_printer(printer_id) {
+            nonplanar.clearance = Some(envelope.effective_clearance(nonplanar.max_angle_deg));
+        }
         nonplanar_ctx = Some(shale_nonplanar::plan_field_reporting(
             &reference,
-            &settings.nonplanar,
+            &nonplanar,
             layer_height,
             &support_spans,
             &mut |fraction, message| {

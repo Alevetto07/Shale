@@ -55,6 +55,9 @@ pub struct NonplanarView {
     pub worst_slope_deg: Option<f64>,
     pub surfaces: Vec<NonplanarSurfaceView>,
     pub envelope_note: String,
+    /// Per-side clearance, present only for a printer that was measured that way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clearance_note: Option<String>,
 }
 
 /// The panel's report. Fallback reasons are the planner's own sentences.
@@ -111,6 +114,7 @@ pub fn shape_report(
         worst_slope_deg: worst,
         surfaces,
         envelope_note: ENVELOPE_NOTE.to_string(),
+        clearance_note: report.clearance_note.clone(),
     }
 }
 

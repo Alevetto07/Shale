@@ -120,6 +120,7 @@ pub fn report_digest(report: &NonplanarReport) -> Value {
         "fallback_to_planar": report.fallback_to_planar,
         "fallback_reasons": report.fallback_reasons,
         "envelope_id": report.envelope_id,
+        "clearance_note": report.clearance_note,
         "top_islands": report.top_islands,
         "islands_flattened": report.islands_flattened,
         "planar_equivalence_ok": report.planar_equivalence_ok,

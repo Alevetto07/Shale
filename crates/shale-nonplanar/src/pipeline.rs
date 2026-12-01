@@ -94,6 +94,7 @@ pub fn plan_field_reporting(
     let band = options.effective_band_thickness(nominal_layer_height);
     let ramp = options.effective_ramp_thickness(nominal_layer_height);
     on_progress(0.0, "Planning curved layers");
+    let clearance = options.active_clearance();
     let built = build_height_field_timed(
         reference_mesh,
         options.grid_step_mm,
@@ -101,15 +102,17 @@ pub fn plan_field_reporting(
         band,
         Some(std::time::Instant::now() + PREPASS_BUDGET),
         &mut |fraction| on_progress(fraction, "Planning curved layers"),
+        Some(&clearance),
     );
     if built.timed_out {
-        let field = build_deform_field(
+        let mut field = build_deform_field(
             built.grid,
             band,
             ramp,
             nominal_layer_height,
             options.max_angle_deg,
         );
+        field.clearance = clearance;
         return NonplanarContext {
             nominal_layer_height,
             max_angle_deg: options.max_angle_deg,
@@ -131,6 +134,7 @@ pub fn plan_field_reporting(
         nominal_layer_height,
         options.max_angle_deg,
     );
+    field.clearance = clearance;
     let mut auto_placement = None;
     if options.mode == NonplanarMode::Auto {
         let plan =
@@ -292,6 +296,11 @@ pub fn apply_post_pass(args: PostPassArgs<'_>) -> Result<(String, NonplanarRepor
             )
         }
     };
+    if !field.clearance.is_symmetric() {
+        let note = field.clearance.compact();
+        report.notes.push(format!("nozzle clearance {note}"));
+        report.clearance_note = Some(note);
+    }
     report
         .notes
         .push("ironing disabled for curved-top pass".into());
@@ -529,6 +538,9 @@ fn format_nonplanar_header(report: &NonplanarReport) -> String {
             limiting.worst_after_deg,
             limiting.cap_deg
         ));
+    }
+    if let Some(note) = report.clearance_note.as_deref() {
+        line.push_str(&format!(" clearance=\"{note}\""));
     }
     if !report.fallback_reasons.is_empty() {
         line.push_str(&format!(
@@ -1404,5 +1416,194 @@ mod post_pass_tests {
         assert!(header.starts_with(";SHALE_NONPLANAR "), "{header}");
         assert!(header.contains(" slope_limited="), "{header}");
         assert!(header.contains("passes="), "{header}");
+        assert!(
+            !header.contains("clearance="),
+            "a symmetric printer must not grow a clearance clause: {header}"
+        );
+    }
+}
+
+/// A centred box whose top rises at `angle_deg` along `uphill` (a bed axis).
+#[cfg(test)]
+fn sloped_top(angle_deg: f64, uphill: [f64; 2]) -> crate::mesh::Mesh {
+    let span = 36.0;
+    let base = 18.0;
+    let mut mesh = crate::test_meshes::box_mesh(span, span, base);
+    let tan = angle_deg.to_radians().tan();
+    let low = -0.5 * span;
+    for v in &mut mesh.vertices {
+        if v[2] < base * 0.5 {
+            continue;
+        }
+        let along = v[0] * uphill[0] + v[1] * uphill[1];
+        v[2] += (along - low) * tan;
+    }
+    mesh
+}
+
+#[cfg(test)]
+fn p2s_options() -> NonplanarOptions {
+    let envelope = crate::envelope::require_head_envelope("bambu_lab_p2s").expect("p2s");
+    NonplanarOptions {
+        mode: NonplanarMode::CurvedTops,
+        max_angle_deg: 10.0,
+        grid_step_mm: 1.0,
+        clearance: Some(envelope.effective_clearance(10.0)),
+        ..NonplanarOptions::default()
+    }
+}
+
+#[cfg(test)]
+mod p2s_clearance_tests {
+    use super::*;
+
+    fn planned(angle_deg: f64, uphill: [f64; 2]) -> NonplanarContext {
+        plan_field(&sloped_top(angle_deg, uphill), &p2s_options(), 0.2, &[])
+    }
+
+    /// Steepest printed top still carrying a curved band, in degrees.
+    ///
+    /// `worst_after_deg` only records slopes that exceeded the cap, so a legal
+    /// 12° rise reports 0. This reads the top the inverse map puts back on the
+    /// model, on columns the limiter left curved.
+    fn kept_top_slope_deg(ctx: &NonplanarContext) -> f64 {
+        let field = &ctx.field;
+        let width = field.grid.width;
+        let height = field.grid.height;
+        let step = field.grid.step.max(1e-9);
+        let mut worst = 0.0_f64;
+        let sloped = |i: usize, j: usize, dist: f64| {
+            if field.island_strength.get(i).copied().unwrap_or(0.0) < 0.5
+                || field.island_strength.get(j).copied().unwrap_or(0.0) < 0.5
+            {
+                return 0.0;
+            }
+            match (field.grid.z_top_smooth[i], field.grid.z_top_smooth[j]) {
+                (Some(a), Some(b)) => ((b - a) / dist).atan().to_degrees().abs(),
+                _ => 0.0,
+            }
+        };
+        for iy in 0..height {
+            for ix in 0..width {
+                let i = iy * width + ix;
+                if ix + 1 < width {
+                    worst = worst.max(sloped(i, i + 1, step));
+                }
+                if iy + 1 < height {
+                    worst = worst.max(sloped(i, i + width, step));
+                }
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn a_twelve_degree_rise_towards_minus_x_stays_curved_and_plus_x_does_not() {
+        let left = planned(12.0, [-1.0, 0.0]);
+        let limiting = left.slope_limiting.as_ref().expect("limited");
+        assert!(
+            left.planar_collapsed.is_none(),
+            "a 12° rise towards -X is inside the 15° left clearance: {:?}",
+            left.planar_collapsed
+        );
+        assert!(limiting.converged, "{limiting:?}");
+        assert!(
+            limiting.max_strength > 0.2,
+            "the left ramp should still lift: {limiting:?}"
+        );
+        let slope = kept_top_slope_deg(&left);
+        assert!(
+            (11.0..=15.5).contains(&slope),
+            "printed slope should stay near 12°, saw {slope:.2} (report {limiting:?})"
+        );
+
+        let right = planned(12.0, [1.0, 0.0]);
+        let limiting = right.slope_limiting.as_ref().expect("limited");
+        let slope = kept_top_slope_deg(&right);
+        let kept_over =
+            right.planar_collapsed.is_none() && limiting.max_strength > 0.2 && slope > 10.5;
+        assert!(
+            !kept_over,
+            "a rise towards +X is the 10° right side, saw {slope:.2} at strength {:.3}: {limiting:?}",
+            limiting.max_strength
+        );
+    }
+
+    #[test]
+    fn front_and_back_use_their_own_limits() {
+        let back = planned(20.0, [0.0, 1.0]);
+        let limiting = back.slope_limiting.as_ref().expect("limited");
+        assert!(
+            back.planar_collapsed.is_none(),
+            "20° towards +Y is inside the 30° back clearance: {:?}",
+            back.planar_collapsed
+        );
+        assert!(limiting.max_strength > 0.2, "{limiting:?}");
+        let slope = kept_top_slope_deg(&back);
+        assert!(
+            slope > 18.0 && slope <= 30.5,
+            "the back should keep more than the 18° front limit, saw {slope:.2} ({limiting:?})"
+        );
+
+        let front = planned(20.0, [0.0, -1.0]);
+        let limiting = front.slope_limiting.as_ref().expect("limited");
+        let held = front.planar_collapsed.is_none() && limiting.max_strength > 0.2;
+        if held {
+            let slope = kept_top_slope_deg(&front);
+            assert!(
+                slope <= 18.5,
+                "a rise towards the door is the 18° front, saw {slope:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_symmetric_printer_still_caps_every_side_at_the_user_angle() {
+        let mesh = sloped_top(12.0, [-1.0, 0.0]);
+        let opts = NonplanarOptions {
+            mode: NonplanarMode::CurvedTops,
+            max_angle_deg: 10.0,
+            grid_step_mm: 1.0,
+            ..NonplanarOptions::default()
+        };
+        let ctx = plan_field(&mesh, &opts, 0.2, &[]);
+        let limiting = ctx.slope_limiting.as_ref().expect("limited");
+        let held = ctx.planar_collapsed.is_none() && limiting.max_strength > 0.2;
+        if held {
+            let slope = kept_top_slope_deg(&ctx);
+            assert!(
+                slope <= 10.5,
+                "without a measured side, 12° towards -X is still the 10° cap, saw {slope:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_header_names_the_four_sides_only_for_the_p2s() {
+        let ctx = planned(12.0, [-1.0, 0.0]);
+        let opts = p2s_options();
+        let planar = "G1 X0 Y0 Z2 E0\nG1 X4 Y0 Z2 E1\n";
+        let (out, report) = apply_post_pass(PostPassArgs {
+            deformed_slice_gcode: planar,
+            planar_baseline_gcode: planar,
+            context: &ctx,
+            options: &opts,
+            printer_id: "bambu_lab_p2s",
+            limits: MachineLimits {
+                z_max_mm: 256.0,
+                max_feed_mm_per_min: 6000.0,
+                bed_width_mm: 256.0,
+                bed_depth_mm: 256.0,
+            },
+        })
+        .expect("post pass");
+        let header = out.lines().next().expect("header");
+        assert!(header.contains("clearance="), "{header}");
+        assert!(header.contains("left 15.0"), "{header}");
+        assert!(header.contains("right 10.0"), "{header}");
+        assert!(header.contains("front 18.0"), "{header}");
+        assert!(header.contains("back 30.0"), "{header}");
+        let note = report.clearance_note.expect("note");
+        assert!(note.contains("15.0"));
     }
 }

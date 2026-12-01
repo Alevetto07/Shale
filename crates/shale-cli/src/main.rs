@@ -488,6 +488,9 @@ fn slice_command(args: &[String]) -> Result<(), String> {
             collisions_extruding,
             collisions_travel
         );
+        if let Some(clearance) = &report.clearance_note {
+            println!("nonplanar_clearance {clearance}");
+        }
         if report.fallback_to_planar {
             println!("fallback_reason {}", report.fallback_reasons.join(" | "));
         }

@@ -2,9 +2,11 @@
 //!
 //! A move is sampled along its whole segment (not just its endpoints). At each
 //! sample, the beads printed by earlier moves within the head's horizontal reach
-//! are compared against [`HeadEnvelope::max_material_height_at`]: material taller
-//! than the envelope allows at its horizontal distance is a strike. Material at
-//! or below the nozzle tip plus [`COLLISION_TOLERANCE_MM`] is the bead being laid
+//! are compared against the envelope. A symmetric head uses
+//! [`HeadEnvelope::max_material_height_at`]. The P2S uses
+//! [`HeadEnvelope::max_material_height_toward`] with the azimuth from the nozzle
+//! to that bead. Material taller than the allowance is a strike. Material at or
+//! below the nozzle tip plus [`COLLISION_TOLERANCE_MM`] is the bead being laid
 //! and is never an obstacle.
 //!
 //! The printed map has its own resolution, [`PRINTED_MAP_CELL_MM`], and covers
@@ -19,8 +21,10 @@
 //! Two levels of max-Z tiles (8x8 cells, then 8x8 tiles) let a query skip empty
 //! regions, and any tile whose tallest sample still fits under the envelope at
 //! the tile's nearest distance. That prune is valid because
-//! [`HeadEnvelope::max_material_height_at`] is non-decreasing in distance, which
-//! `envelope_limit_is_non_decreasing` pins for every catalogue envelope.
+//! [`HeadEnvelope::collision_height_lower_bound`] is non-decreasing and no
+//! higher than the allowance on any azimuth. On the P2S the bound is the
+//! tightest measured cone, not the copied duct: the duct is looser than the
+//! right side, so pruning on it would hide a strike.
 //!
 //! Planar layers take a fast path: when the nozzle tip is at or above the
 //! highest material printed so far (minus the tolerance) nothing can be in the
@@ -256,7 +260,7 @@ impl PrintedHeightMap {
         if self.max_z <= floor {
             return None;
         }
-        let reach = envelope.horizontal_reach_mm();
+        let reach = envelope.collision_search_radius_mm();
         if !reach.is_finite() || reach <= 0.0 {
             return None;
         }
@@ -295,7 +299,7 @@ impl PrintedHeightMap {
                 }
                 // The limit grows with distance, so the nearest edge of the
                 // block bounds what any sample inside it may carry.
-                if top <= z_tip + envelope.max_material_height_at(d_min_sq.sqrt()) {
+                if top <= z_tip + envelope.collision_height_lower_bound(d_min_sq.sqrt()) {
                     continue;
                 }
                 let ty0 = (sy as usize * SUPER).min(self.tile_rows);
@@ -320,7 +324,7 @@ impl PrintedHeightMap {
                         if d_min_sq > outer_sq {
                             continue;
                         }
-                        if top <= z_tip + envelope.max_material_height_at(d_min_sq.sqrt()) {
+                        if top <= z_tip + envelope.collision_height_lower_bound(d_min_sq.sqrt()) {
                             continue;
                         }
                         let cy0 = ty * TILE;
@@ -343,7 +347,9 @@ impl PrintedHeightMap {
                                 }
                                 let d = d_sq.sqrt();
                                 let height = z - z_tip;
-                                let limit = envelope.max_material_height_at(d);
+                                // From the tip toward the material, not the
+                                // gradient of the surface under the nozzle.
+                                let limit = envelope.max_material_height_toward(-ddx, -ddy);
                                 if height > limit {
                                     let excess = height - limit;
                                     if best.is_none_or(|b| excess > b.0) {
@@ -953,6 +959,99 @@ G1 X90 Y128 Z5
         assert!(
             !struck.is_empty(),
             "a tower on the plate must still stop a low travel"
+        );
+    }
+
+    /// Collision uses the azimuth from the nozzle to the material. The right
+    /// side is 10°. A column the steepest-side cone would have cleared must
+    /// still strike, and a bead on the back axis of a measured slope must not.
+    #[test]
+    fn p2s_collision_follows_the_azimuth_and_a_right_side_column_strikes() {
+        let envelope = crate::envelope::require_head_envelope("bambu_lab_p2s").expect("p2s");
+        let mut beads = PrintedHeightMap::new([100.0, 100.0], PRINTED_MAP_CELL_MM, 400, 400);
+        let tip = [120.0, 120.0];
+        let z_tip = 10.0;
+        // 2.48 mm to the left, 0.44 mm up: tan is about 10°, under the 15° left side.
+        beads.raise(tip[0] - 2.48, tip[1], z_tip + 0.44);
+        assert!(
+            !move_collides(envelope, &beads, tip[0], tip[1], z_tip, 10.0, true),
+            "0.44 mm at 2.48 mm to the left is under 15°"
+        );
+        // Just past the land on the right. tan(10°)*0.37 is about 0.065 mm.
+        // Anything at or below the 0.1 mm squish is the bead being laid, so
+        // the sample has to clear that floor: 0.12 mm is over 10° and under
+        // tan(30°)*0.37 (about 0.21 mm). The near-tip ring used to allow
+        // tan(30°) in every direction, which let this bead through.
+        beads.raise(tip[0] + 0.37, tip[1], z_tip + 0.12);
+        assert!(
+            move_collides(envelope, &beads, tip[0], tip[1], z_tip, 10.0, true),
+            "0.12 mm at 0.37 mm to the right is over 10°"
+        );
+        // Toward the back the same bead is under 30°.
+        let mut back_bead = PrintedHeightMap::new([100.0, 100.0], PRINTED_MAP_CELL_MM, 400, 400);
+        back_bead.raise(tip[0], tip[1] + 0.37, z_tip + 0.12);
+        assert!(
+            !move_collides(envelope, &back_bead, tip[0], tip[1], z_tip, 10.0, true),
+            "0.12 mm at 0.37 mm toward +Y is under 30°"
+        );
+        // Inside the land, a bead of the back slope is the squish tolerance
+        // or the 30° cone, whichever is higher. 0.15 mm at 0.30 mm is under
+        // tan(30°). Two millimetres of material is not.
+        back_bead.raise(tip[0], tip[1] + 0.30, z_tip + 0.15);
+        assert!(
+            !move_collides(envelope, &back_bead, tip[0], tip[1], z_tip, 10.0, true),
+            "a back bead inside the land stays under the 30° cone"
+        );
+        back_bead.raise(tip[0] + 0.20, tip[1], z_tip + 2.0);
+        assert!(
+            move_collides(envelope, &back_bead, tip[0], tip[1], z_tip, 10.0, false),
+            "2 mm of material inside the tip land is a strike"
+        );
+
+        // A 20° rise with the high material on the back axis. A wide plane
+        // puts samples on a diagonal azimuth, where the quarter-ellipse
+        // between 10° and 30° is about 13°, so those samples are a real strike.
+        // This strip stays on +Y.
+        let mut strip = PrintedHeightMap::new([100.0, 100.0], PRINTED_MAP_CELL_MM, 400, 500);
+        let tan = 20.0_f64.to_radians().tan();
+        for iy in 0..400 {
+            let y = tip[1] + iy as f64 * PRINTED_MAP_CELL_MM;
+            let z = z_tip + tan * (y - tip[1]);
+            strip.raise(tip[0], y, z);
+        }
+        assert!(
+            !move_collides(envelope, &strip, tip[0], tip[1], z_tip, 10.0, true),
+            "20° of material on the +Y axis is inside the 30° back cone"
+        );
+
+        // 10 mm at 30 mm to the right. tan(10°)*30 is about 5.3 mm and
+        // tan(30°)*30 is about 17.3 mm, so the steepest-side cone would have
+        // cleared this column. 6 mm is under the copied duct (7 mm) as well,
+        // which is why the prune bound has to be the 10° cone.
+        let mut right = PrintedHeightMap::new([80.0, 90.0], PRINTED_MAP_CELL_MM, 800, 400);
+        right.raise(tip[0] + 30.0, tip[1], z_tip + 10.0);
+        assert!(
+            move_collides(envelope, &right, tip[0], tip[1], z_tip, 10.0, false),
+            "a 10 mm column 30 mm to the right must strike"
+        );
+        let mut under_duct = PrintedHeightMap::new([80.0, 90.0], PRINTED_MAP_CELL_MM, 800, 400);
+        under_duct.raise(tip[0] + 30.0, tip[1], z_tip + 6.0);
+        assert!(
+            move_collides(envelope, &under_duct, tip[0], tip[1], z_tip, 10.0, false),
+            "6 mm at 30 mm to the right is over 10° and under the copied duct"
+        );
+        let mut back = PrintedHeightMap::new([80.0, 90.0], PRINTED_MAP_CELL_MM, 800, 500);
+        back.raise(tip[0], tip[1] + 30.0, z_tip + 10.0);
+        assert!(
+            !move_collides(envelope, &back, tip[0], tip[1], z_tip, 10.0, true),
+            "10 mm at 30 mm toward +Y is under 30°"
+        );
+
+        let mut wall = PrintedHeightMap::new([100.0, 100.0], PRINTED_MAP_CELL_MM, 400, 400);
+        wall.raise(tip[0] + 8.0, tip[1], z_tip + 15.0);
+        assert!(
+            move_collides(envelope, &wall, tip[0], tip[1], z_tip, 10.0, false),
+            "a 15 mm column 8 mm to the right strikes the head"
         );
     }
 }

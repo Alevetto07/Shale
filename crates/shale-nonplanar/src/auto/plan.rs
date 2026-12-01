@@ -69,12 +69,14 @@ pub fn plan_auto_placement(
     nominal_layer_height: f64,
 ) -> AutoPlacementReport {
     let band = options.effective_band_thickness(nominal_layer_height);
+    let clearance = options.active_clearance();
     let detection = detect::detect(
         mesh,
         spans,
         options.grid_step_mm,
         options.max_angle_deg,
         band,
+        Some(&clearance),
     );
     let (surfaces, notes) = plan_surfaces(&detection, options);
     let enabled_surface_count = surfaces.iter().filter(|s| s.enabled).count();
@@ -104,7 +106,13 @@ fn plan_surfaces(
     for feature in &detection.features {
         match feature.kind {
             DetectedFeatureKind::CurvedTop | DetectedFeatureKind::SlopedTop => {
-                push_top_band(&mut surfaces, &mut next_surface, feature, max_angle_deg);
+                push_top_band(
+                    &mut surfaces,
+                    &mut next_surface,
+                    feature,
+                    max_angle_deg,
+                    options,
+                );
             }
             DetectedFeatureKind::FlatTop => {
                 notes.push(format!("feature {} flat top — skipped", feature.id));
@@ -162,6 +170,7 @@ fn push_top_band(
     next_surface: &mut u32,
     feature: &DetectedFeature,
     max_angle_deg: f64,
+    options: &NonplanarOptions,
 ) {
     let clamp_margin = 6.0;
     let kind = if feature.kind == DetectedFeatureKind::CurvedTop {
@@ -169,16 +178,32 @@ fn push_top_band(
     } else {
         PlannedSurfaceKind::SlopedTopBand
     };
+    let clearance = options.active_clearance();
+    let directional = !clearance.is_symmetric();
+    let side_cap = if directional {
+        clearance.max_slope_deg(feature.uphill[0], feature.uphill[1])
+    } else {
+        max_angle_deg
+    };
     let unsafe_slope =
-        feature.max_slope_deg > max_angle_deg + clamp_margin && feature.height_spread_mm < 2.0;
-    let tilt = feature.max_slope_deg.min(max_angle_deg);
+        feature.max_slope_deg > side_cap + clamp_margin && feature.height_spread_mm < 2.0;
+    let tilt = feature.max_slope_deg.min(side_cap);
     let (enabled, reason) = if unsafe_slope {
         (
             false,
-            format!(
-                "max slope {:.1}° exceeds cap {:.1}° — planar fallback",
-                feature.max_slope_deg, max_angle_deg
-            ),
+            if directional {
+                format!(
+                    "max slope {:.1}° exceeds {} clearance of {:.1}° — planar fallback",
+                    feature.max_slope_deg,
+                    clearance.side_name(feature.uphill[0], feature.uphill[1]),
+                    side_cap
+                )
+            } else {
+                format!(
+                    "max slope {:.1}° exceeds cap {:.1}° — planar fallback",
+                    feature.max_slope_deg, max_angle_deg
+                )
+            },
         )
     } else {
         (
